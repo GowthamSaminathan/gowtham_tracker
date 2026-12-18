@@ -587,11 +587,20 @@
      * Claude writes claude_changes.json next to the backup in OneDrive. The app reads it, checks every change, and applies
      * the good ones to the events table in ONE transaction, together with the list of change ids it has handled (stored in
      * the database itself, so it travels with the backup and no change is applied twice, on any device).
-     * v1 can add an event / task / note, change fields of one, and tick a task done or open. It never deletes anything. */
-    const INBOX = { file: 'claude_changes.json', resultFile: 'claude_changes_result.json', format: 1, maxBytes: 256 * 1024, maxChanges: 200, maxIds: 1000, maxLog: 300, maxNotes: 5000 };
-    const INBOX_ID = /^[A-Za-z0-9._:-]{1,64}$/, INBOX_OPS = ['add', 'update', 'done', 'undone'], INBOX_KEYS = ['id', 'op', 'table', 'rowId', 'fields', 'expect', 'why'];
+     * Events: add an event / task / note, change fields of one, tick a task done or open.
+     * Pay (format 2): add a commitment, change its amount / due date / notes, mark one due date paid (adds the same
+     * Expense Log row as "Mark paid") or not required (same as "Skip"). It never deletes anything. */
+    const INBOX = { file: 'claude_changes.json', resultFile: 'claude_changes_result.json', format: 2, formats: [1, 2], maxBytes: 256 * 1024, maxChanges: 200, maxIds: 1000, maxLog: 300, maxNotes: 5000 };
+    const INBOX_ID = /^[A-Za-z0-9._:-]{1,64}$/, INBOX_KEYS = ['id', 'op', 'table', 'rowId', 'date', 'fields', 'expect', 'why'];
+    const INBOX_OPS = { events: ['add', 'update', 'done', 'undone'], commitments: ['add', 'update', 'paid', 'skip'] };
     const INBOX_FIELDS = { title: 'text', kind: 'text', eventDate: 'text', repeatUnit: 'text', repeatEvery: 'int', endDate: 'text', notes: 'text', priority: 'int' };
+    // Pay: what an add may set, what an update may change (amount, due date, notes), what "expect" may check, what "paid" may set.
+    const PAY_ADD = { name: 'text', category: 'text', amount: 'num', currency: 'cur', frequency: 'text', every: 'int', dueDay: 'intn', dueMonth: 'intn', startDate: 'text', endDate: 'text', method: 'text', notes: 'text' };
+    const PAY_UPDATE = ['amount', 'dueDay', 'dueMonth', 'endDate', 'notes'];
+    const PAY_EXPECT = [...Object.keys(PAY_ADD), 'pausedMonth', 'archived'];
+    const PAID_FIELDS = { actualDate: 'text', amount: 'num', method: 'text', notes: 'text' };
     const isPlainObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
+    const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);       // so keys like "constructor" are never taken for a field
     // Whole-file checks. Any problem here rejects the file as a whole and nothing is applied.
     function parseInbox(text) {
         if (text === null || text === undefined) return { missing: true, changes: [] };
@@ -600,7 +609,7 @@
         if (text.length > INBOX.maxBytes) return { error: `the file is too large (max ${INBOX.maxBytes} bytes)` };
         let doc; try { doc = JSON.parse(text); } catch (e) { return { error: 'the file is not valid JSON (' + e.message + ')' }; }
         if (!isPlainObj(doc)) return { error: 'the file must hold one JSON object' };
-        if (doc.format !== INBOX.format) return { error: `"format" must be ${INBOX.format}` };
+        if (!INBOX.formats.includes(doc.format)) return { error: `"format" must be ${INBOX.formats.join(' or ')}` };
         if (!Array.isArray(doc.changes)) return { error: '"changes" must be a list' };
         if (doc.changes.length > INBOX.maxChanges) return { error: `too many changes (max ${INBOX.maxChanges})` };
         const seen = new Set();
@@ -610,6 +619,7 @@
             if (typeof c.id !== 'string' || !INBOX_ID.test(c.id)) return { error: `change ${i + 1} has a missing or invalid "id"` };
             if (seen.has(c.id)) return { error: `the id "${c.id}" is used twice` };
             seen.add(c.id);
+            if (doc.format === 1 && c.table !== undefined && c.table !== 'events') return { error: `change "${c.id}": pay changes need "format": 2` };
         }
         return { changes: doc.changes };
     }
@@ -625,7 +635,7 @@
     function checkInboxFields(f) {
         if (!isPlainObj(f) || !Object.keys(f).length) return '"fields" must list at least one field';
         for (const [k, v] of Object.entries(f)) {
-            const ty = INBOX_FIELDS[k];
+            const ty = own(INBOX_FIELDS, k) ? INBOX_FIELDS[k] : '';
             if (!ty) return `the field "${k}" cannot be set`;
             if (ty === 'int' && !(Number.isInteger(v))) return `"${k}" must be a whole number`;
             if (ty === 'text' && typeof v !== 'string') return `"${k}" must be text`;
@@ -635,17 +645,117 @@
         if ('endDate' in f && f.endDate !== '' && !validISO(f.endDate)) return '"endDate" must be a date like 2027-01-31, or empty';
         return '';
     }
+    // Checks typed fields against a spec. Returns an error text, or '' when they are fine.
+    function checkTyped(f, spec, allowed) {
+        if (!isPlainObj(f) || !Object.keys(f).length) return '"fields" must list at least one field';
+        for (const [k, v] of Object.entries(f)) {
+            const ty = own(spec, k) ? spec[k] : '';
+            if (!ty || (allowed && !allowed.includes(k))) return `the field "${k}" cannot be set`;
+            if (ty === 'text' && typeof v !== 'string') return `"${k}" must be text`;
+            if (ty === 'int' && !Number.isInteger(v)) return `"${k}" must be a whole number`;
+            if (ty === 'intn' && !(v === null || Number.isInteger(v))) return `"${k}" must be a whole number or null`;
+            if (ty === 'num' && !(typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1e12)) return `"${k}" must be a number above 0`;
+            if (ty === 'cur' && !(typeof v === 'string' && /^[A-Z]{3}$/.test(v))) return `"${k}" must be a 3-letter code like AED`;
+            if (ty === 'text' && k === 'notes' && v.length > INBOX.maxNotes) return `"notes" is too long (max ${INBOX.maxNotes})`;
+            if (ty === 'text' && k !== 'notes' && v.length > 100) return `"${k}" is too long (max 100)`;
+        }
+        if ('endDate' in f && f.endDate !== '' && !validISO(f.endDate)) return '"endDate" must be a date like 2027-01-31, or empty';
+        if ('actualDate' in f && !validISO(f.actualDate)) return '"actualDate" must be a date like 2027-01-31';
+        return '';
+    }
+    // A commitment as the app holds it in memory (same clean-up as loading).
+    const payRow = r => { const o = {}; for (const k in r) o[k] = r[k] === null ? '' : r[k]; o.amount = toMoney(o.amount); o.every = everyOf(o); o.dueDay = toInt(o.dueDay) ?? ''; o.dueMonth = toInt(o.dueMonth) ?? ''; o.pausedMonth = isMonthKey(o.pausedMonth) ? o.pausedMonth : ''; o.archived = Number(o.archived) ? 1 : 0; return o; };
+    const payKey = r => [String(r.name).trim().toLowerCase(), r.amount, r.currency, r.frequency, r.every, r.dueDay, r.dueMonth, r.startDate, r.endDate || ''].join('|');
     // Applies the changes that were not handled before. Throws only on a database error; the transaction then undoes
     // everything (changes AND the handled-id list), so a later try starts clean.
     function applyInbox(db, changes, today, at) {
         const st = readInboxLog(db), done = new Set(st.ids), results = [];
         const rows = rowsOf(db, 'SELECT * FROM events ORDER BY id').map(evRow), byId = new Map(rows.map(r => [Number(r.id), r]));
         const skip = reason => ({ status: 'skipped', reason });
+        let pay = null;                                                   // pay tables, read on first use
+        const payData = () => {
+            if (!pay) {
+                const cs = rowsOf(db, 'SELECT * FROM commitments ORDER BY id').map(payRow);
+                const logs = rowsOf(db, 'SELECT * FROM expense_logs ORDER BY id').map(l => ({ ...l, amount: toMoney(l.amount), commitmentId: toInt(l.commitmentId) ?? '' }));
+                const skips = rowsOf(db, 'SELECT commitmentId, commitmentDate FROM skips');
+                pay = { cs, byId: new Map(cs.map(r => [Number(r.id), r])), logs, skips };
+            }
+            return pay;
+        };
+        const reload = (t, id) => rowsOf(db, `SELECT * FROM ${t} WHERE id = ${Number(id)}`)[0];
+        // Commitments: add, update (amount / due date / notes), paid, skip.
+        const onePay = c => {
+            const P = payData();
+            if (c.op === 'add') {
+                if ('rowId' in c || 'expect' in c || 'date' in c) return skip('an add has no "rowId", "date" or "expect"');
+                const bad = checkTyped(c.fields, PAY_ADD); if (bad) return skip(bad);
+                const r = payRow({ name: '', category: '', amount: 0, currency: 'AED', frequency: 'Monthly', every: 1, dueDay: null, dueMonth: null, startDate: '', endDate: '', method: '', notes: '', pausedMonth: '', archived: 0, ...c.fields });
+                r.name = r.name.trim();
+                const v = validateCommitment(r), k = Object.keys(v); if (k.length) return skip(v[k[0]]);
+                if (P.cs.some(x => payKey(x) === payKey(r))) return skip('a payment like this already exists');
+                r.id = P.cs.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
+                db.run(INS('commitments'), dbValues('commitments', r));
+                const saved = payRow(reload('commitments', r.id)); P.cs.push(saved); P.byId.set(Number(saved.id), saved);
+                return { status: 'applied', rowId: saved.id, title: saved.name };
+            }
+            const id = toInt(c.rowId), row = id ? P.byId.get(id) : null;
+            if (!row) return skip('no row with this "rowId"');
+            if (!isPlainObj(c.expect) || typeof c.expect.name !== 'string') return skip('"expect" must give the row\'s current "name"');
+            const said = { rowId: id, title: row.name };
+            for (const [k, v] of Object.entries(c.expect)) {
+                if (!PAY_EXPECT.includes(k)) return skip(`"expect" cannot check "${k}"`);
+                if (!sameVal(row[k], v)) return { status: 'skipped', reason: `the row was changed in the app since Claude read it ("${k}" is different now)`, ...said };
+            }
+            if (isArchived(row)) return { status: 'skipped', reason: 'it is in the archive; restore it in the app first', ...said };
+            const errs = validateCommitment(row); if (Object.keys(errs).length) return { status: 'skipped', reason: 'it has invalid fields; fix it in the app first', ...said };
+            const paid = buildPaidIndex(P.logs), skipped = buildSkipIndex(P.skips);
+            const settledDates = () => [...P.logs.filter(l => Number(l.commitmentId) === id && validISO(l.commitmentDate)).map(l => l.commitmentDate),
+                ...P.skips.filter(k => Number(k.commitmentId) === id && validISO(k.commitmentDate)).map(k => k.commitmentDate)];
+            if (c.op === 'update') {
+                if ('date' in c) return { ...skip('an update has no "date"'), ...said };
+                const bad = checkTyped(c.fields, PAY_ADD, PAY_UPDATE); if (bad) return { ...skip(bad), ...said };
+                const next = { ...row, ...c.fields, dueDay: 'dueDay' in c.fields ? (c.fields.dueDay ?? '') : row.dueDay, dueMonth: 'dueMonth' in c.fields ? (c.fields.dueMonth ?? '') : row.dueMonth };
+                const v = validateCommitment(next), k = Object.keys(v); if (k.length) return { ...skip(v[k[0]]), ...said };
+                if (PAY_UPDATE.every(f => sameVal(next[f], row[f]))) return { status: 'skipped', reason: 'nothing to change', ...said };
+                // Every date already paid or skipped must still be a due date, or that payment would lose its month.
+                const lost = settledDates().filter(d => !occurrencesOf(next, d, d).length);
+                if (lost.length) return { status: 'skipped', reason: `the due date ${lost[0]} is already paid or skipped and would no longer match; change it in the app`, ...said };
+                db.run(UPSERT('commitments'), dbValues('commitments', next));
+                const saved = payRow(reload('commitments', id)); Object.keys(row).forEach(f => delete row[f]); Object.assign(row, saved);
+                return { status: 'applied', ...said, title: saved.name };
+            }
+            // paid / skip settle one due date
+            if (c.op === 'skip' && 'fields' in c) return { ...skip('"skip" takes no "fields"'), ...said };
+            let date = c.date;
+            if (date === undefined && c.op === 'paid') date = payTarget(row, paid, today, skipped);
+            if (typeof date !== 'string' || !validISO(date)) return { ...skip(c.op === 'skip' ? '"date" must give the due date to skip' : (date === '' ? 'nothing left to pay' : '"date" must be a date like 2027-01-31')), ...said };
+            if (!occurrencesOf(row, date, date).length) return { status: 'skipped', reason: `${date} is not a due date of this payment`, ...said };
+            if (paid.has(occKey(id, date))) return { status: 'skipped', reason: `${date} is already paid`, ...said, date };
+            const ops = [];
+            if (c.op === 'paid') {
+                if ('fields' in c) { const bad = checkTyped(c.fields, PAID_FIELDS); if (bad) return { ...skip(bad), ...said }; }
+                const f = c.fields || {}, actual = f.actualDate || today;
+                if (actual > today) return { ...skip('"actualDate" cannot be in the future'), ...said };
+                const log = { id: P.logs.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1, actualDate: actual, commitmentDate: date, commitmentId: id, category: row.category || 'General', item: row.name || 'Payment',
+                    amount: toMoney(f.amount ?? row.amount), currency: row.currency || 'AED', method: f.method ?? (row.method || ''), notes: f.notes ?? ('Payment for due date ' + date) };     // same row as "Mark paid"
+                const v = validateLog(log, P.cs), k = Object.keys(v); if (k.length) return { ...skip(v[k[0]]), ...said };
+                db.run(INS('expense_logs'), dbValues('expense_logs', log)); P.logs.push(log);
+            } else {
+                if (skipped.has(occKey(id, date))) return { status: 'skipped', reason: `${date} is already marked not required`, ...said, date };
+                db.run('INSERT OR REPLACE INTO skips (commitmentId, commitmentDate) VALUES (?, ?)', [id, date]); P.skips.push({ commitmentId: id, commitmentDate: date });
+            }
+            if (pauseActive(row, today) && monthKey(date) === row.pausedMonth) {      // settling the paused month's date resumes it, as in the app
+                db.run('UPDATE commitments SET pausedMonth = ? WHERE id = ?', [null, id]); row.pausedMonth = '';
+            }
+            return { status: 'applied', ...said, date };
+        };
         const one = c => {
             const extra = Object.keys(c).filter(k => !INBOX_KEYS.includes(k));
             if (extra.length) return skip(`unknown key "${extra[0]}"`);
-            if (!INBOX_OPS.includes(c.op)) return skip('"op" must be add, update, done or undone');
-            if (c.table !== 'events') return skip('"table" must be "events"');
+            if (typeof c.table !== 'string' || !own(INBOX_OPS, c.table)) return skip('"table" must be "events" or "commitments"');
+            if (!INBOX_OPS[c.table].includes(c.op)) return skip(`"op" must be ${INBOX_OPS[c.table].join(', ')}`);
+            if (c.table === 'commitments') return onePay(c);
+            if ('date' in c) return skip('events take no "date"');
             if (c.op === 'add') {
                 if ('rowId' in c || 'expect' in c) return skip('an add has no "rowId" or "expect"');
                 const bad = checkInboxFields(c.fields); if (bad) return skip(bad);
@@ -663,7 +773,7 @@
             if (!row) return skip('no row with this "rowId"');
             if (!isPlainObj(c.expect) || typeof c.expect.title !== 'string') return skip('"expect" must give the row\'s current "title"');
             for (const [k, v] of Object.entries(c.expect)) {
-                if (!(k in INBOX_FIELDS) && k !== 'doneDate') return skip(`"expect" cannot check "${k}"`);
+                if (!own(INBOX_FIELDS, k) && k !== 'doneDate') return skip(`"expect" cannot check "${k}"`);
                 if (!sameVal(row[k], v)) return { status: 'skipped', reason: `the row was changed in the app since Claude read it ("${k}" is different now)`, rowId: id, title: row.title };
             }
             let next;

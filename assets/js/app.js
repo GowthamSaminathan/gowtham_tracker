@@ -111,7 +111,7 @@
             lPage: 0, lPageSize: 25, lStale: false,
             ef: BLANK_EF(), showEvFilters: false, evImport: { show: false, name: '', rows: [], skipped: [], dupes: 0 },
             dash: { mode: 'this', fromM: m0, fromY: y0, toM: m0, toY: y0, year: y0 }, dueRange: 'window', dueRanges: DUE_RANGES, dueF: BLANK_DUEF(), dueSel: [], showDueFilters: false, bdMode: 'auto', bdGroup: 'category',
-            settings: { autoSave: false, theme: 'system', dbName: '', lastExport: '', exportPending: false }, sysDark: true, appVersion: '8.1.0',
+            settings: { autoSave: false, theme: 'system', dbName: '', lastExport: '', exportPending: false }, sysDark: true, appVersion: '8.2.0',
             modal: { show: false, kind: 'c', isNew: false, item: null, orig: null },
             toast: { show: false, message: '', type: 'success' },
             dueFilter: 'All', colors: COLOR, lSel: [], note: { show: false, title: '', text: '', draft: '', k: '', row: null },
@@ -1387,7 +1387,7 @@
                     if (r.applied) this.settings.exportPending = true;
                     this.writeStore(true);                                 // saved on this device and backed up (.db + .json)
                     await this.claudeReport(text, r.results, '');
-                    this.claude = { show: true, items: r.results.map(x => ({ id: x.id, ok: x.status === 'applied', text: (x.status === 'applied' ? { add: 'Added', update: 'Changed', done: 'Ticked done', undone: 'Re-opened' }[x.op] || 'Changed' : 'Skipped') + ': ' + (x.title || '(no title)') + (x.status === 'applied' ? '' : ' - ' + x.reason) })) };
+                    this.claude = { show: true, items: r.results.map(x => ({ id: x.id, ok: x.status === 'applied', text: (x.status === 'applied' ? { add: 'Added', update: 'Changed', done: 'Ticked done', undone: 'Re-opened', paid: 'Marked paid', skip: 'Marked not required' }[x.op] || 'Changed' : 'Skipped') + ': ' + (x.title || '(no title)') + (x.date ? ' (due ' + C.fmtDate(x.date) + ')' : '') + (x.status === 'applied' ? '' : ' - ' + x.reason) })) };
                 } catch (e) { console.warn('Claude changes inbox:', e); }
                 finally { this._inboxBusy = false; }
             },

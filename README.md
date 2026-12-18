@@ -5,7 +5,7 @@ A private tracker for recurring payments, everyday expenses, events and tasks. I
 - **Use it:** <https://tracker.gowthams.com>
 - **Try it with sample data:** <https://tracker.gowthams.com/?demo=1>
 
-Current version: 8.1.0
+Current version: 8.2.0
 
 ## What it does
 
@@ -137,7 +137,7 @@ What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day f
 - Only this device changed, or the drive is empty: this device is uploaded.
 - Both changed, or this device has data and has never synced: the app asks which copy to keep. The copy that loses is saved to the drive first as a "kept" copy, so it can still be restored.
 
-**Changes from Claude (OneDrive).** If the app folder has a `claude_changes.json` file, the app applies the changes in it with its own rules once the device is in step with the drive and nothing is being edited, after saving a safety copy. Each change is applied once, an edit made in the app wins, and nothing is deleted. See [CLAUDE_CHANGES.md](CLAUDE_CHANGES.md) for the file format and how to undo.
+**Changes from Claude (OneDrive).** If the app folder has a `claude_changes.json` file, the app applies the changes in it (events, tasks, notes and pay records) with its own rules once the device is in step with the drive and nothing is being edited, after saving a safety copy. Each change is applied once, an edit made in the app wins, and nothing is deleted. See [CLAUDE_CHANGES.md](CLAUDE_CHANGES.md) for the file format and how to undo.
 
 A device never replaces a drive copy it has not seen. The header shows the state: *Backed up 9:41 · auto*, *Backup pending*, *Choose a copy*, *Sign in to sync* or *Backup failed*.
 
@@ -229,6 +229,7 @@ When releasing, change the version in three places so browsers and installed app
 
 ## Recent changes
 
+- **8.2.0** Changes from Claude can now also add a payment, change its amount, due date or notes, mark a due date paid (same Expense Log row as "Mark paid") or not required. Pay changes need `"format": 2`, which older apps refuse without using up the changes. Still nothing is deleted. See CLAUDE_CHANGES.md.
 - **8.1.0** Changes from Claude: the app applies `claude_changes.json` from the OneDrive app folder with its own rules (add, change, tick or re-open events, tasks and notes; never delete), after a safety copy, once per change, and shows what changed. The app also checks OneDrive every 30 minutes while it stays open. "Kept" copies are now limited to five of each kind. See CLAUDE_CHANGES.md.
 - **8.0.1** OneDrive backup also writes `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data, so tools that cannot open a .db file can read it. The .db backup, restore and sync work exactly as before.
 - **8.0** Priority colours (normal, yellow, red) for events, tasks and notes, sorted to the top. New rows start as a task. Fixes: the day now rolls over while the app stays open; a cloud check no longer replaces data under an open editor; "Mark paid" on a commitment that has not started yet skips a first date already paid. Database format 8 (one new column).
