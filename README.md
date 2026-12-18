@@ -5,7 +5,7 @@ A private tracker for recurring payments, everyday expenses, events and tasks. I
 - **Use it:** <https://tracker.gowthams.com>
 - **Try it with sample data:** <https://tracker.gowthams.com/?demo=1>
 
-Current version: 8.0.0
+Current version: 8.0.1
 
 ## What it does
 
@@ -129,7 +129,7 @@ Backup is optional. It sends the saved database from your device straight to **y
 | Loads the newer copy when the app opens | Yes | No, use Restore |
 | Sign-in lasts | About a day | About an hour |
 
-What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day for the last 14 days, and up to five "kept" copies made when one side replaced the other. (The file names in the drive are unchanged from earlier versions so existing backups keep working.)
+What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day for the last 14 days, and up to five "kept" copies made when one side replaced the other. OneDrive also gets `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data (all tables), written after each successful backup. The app never reads it back; restore and sync use the .db files only. (The file names in the drive are unchanged from earlier versions so existing backups keep working.)
 
 **How sync decides (OneDrive).** When the app opens or comes back to the front it compares this device with the drive:
 
@@ -226,6 +226,7 @@ When releasing, change the version in three places so browsers and installed app
 
 ## Recent changes
 
+- **8.0.1** OneDrive backup also writes `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data, so tools that cannot open a .db file can read it. The .db backup, restore and sync work exactly as before.
 - **8.0** Priority colours (normal, yellow, red) for events, tasks and notes, sorted to the top. New rows start as a task. Fixes: the day now rolls over while the app stays open; a cloud check no longer replaces data under an open editor; "Mark paid" on a commitment that has not started yet skips a first date already paid. Database format 8 (one new column).
 - **7.0** Events tab: notes editor, a Note kind without a date, end dates, search and filters, bulk import from CSV. Export of what each tab is showing, and of the dashboard. Reminders on the dashboard. Database format 7 (one new column).
 - **6.1** Type any repeat interval in the table as well as the form. Payments made in another month than their due date are explained on the dashboard. The converter for version 4 and 5 files was removed.

@@ -111,7 +111,7 @@
             lPage: 0, lPageSize: 25, lStale: false,
             ef: BLANK_EF(), showEvFilters: false, evImport: { show: false, name: '', rows: [], skipped: [], dupes: 0 },
             dash: { mode: 'this', fromM: m0, fromY: y0, toM: m0, toY: y0, year: y0 }, dueRange: 'window', dueRanges: DUE_RANGES, dueF: BLANK_DUEF(), dueSel: [], showDueFilters: false, bdMode: 'auto', bdGroup: 'category',
-            settings: { autoSave: false, theme: 'system', dbName: '', lastExport: '', exportPending: false }, sysDark: true, appVersion: '8.0.0',
+            settings: { autoSave: false, theme: 'system', dbName: '', lastExport: '', exportPending: false }, sysDark: true, appVersion: '8.0.1',
             modal: { show: false, kind: 'c', isNew: false, item: null, orig: null },
             toast: { show: false, message: '', type: 'success' },
             dueFilter: 'All', colors: COLOR, lSel: [], note: { show: false, title: '', text: '', draft: '', k: '', row: null },
@@ -1320,6 +1320,7 @@
                 const B = window.CloudBackup; if (!B) return;
                 const sync = () => { const st = B.status(); this.cloud.providers = st.providers; this.cloud.auto = st.auto; this.cloud.busy = st.busy; this.cloud.pending = st.pending; this.cloud.error = st.error; if (st.conflict) this.cloud.conflict = st.conflict; };
                 B.onChange(sync); { const c = B.config(); this.cloud.ids = { google: c.googleClientId, ms: c.msClientId }; } this.cloud.redirect = B.redirectUri(); sync();
+                if (B.setJsonMaker) B.setJsonMaker(bytes => this.cloudJson(bytes));      // OneDrive also gets a read-only JSON copy
                 document.addEventListener('visibilitychange', () => { if (!document.hidden) this.cloudSync(); });      // back in front: another device may have saved
             },
             get hasData() { return this.commitments.length + this.expenseLogs.length + this.events.length > 0; },
@@ -1377,6 +1378,17 @@
                 } catch (e) { this.showToast('Could not finish: ' + (e.message || e) + ' Nothing was replaced.', 'error'); }
             },
             cloudDismissPrompt() { this.cloud.promptLogin = false; store.set('tracker_cloud_prompt_off', '1'); },
+            // Read-only JSON copy of exactly the bytes being backed up (opened as a separate database, so the live one is untouched).
+            async cloudJson(bytes) {
+                const SQL = await getSQL(), copy = new SQL.Database(bytes);
+                try {
+                    const tables = {};
+                    for (const t of C.listTables(copy).sort()) tables[t] = C.rowsOf(copy, `SELECT * FROM "${t.replace(/"/g, '""')}"`);
+                    const out = { app: 'Tracker', appVersion: this.appVersion, schemaVersion: C.getVersion(copy), exportedAt: new Date().toISOString(),
+                        note: 'Read-only copy of gowtham_tracker_latest.db. The app never reads this file; make changes in the app.', tables };
+                    return JSON.stringify(out, (k, v) => v instanceof Uint8Array ? { base64: toB64(v) } : v, 1);
+                } finally { copy.close(); }
+            },
             cloudBytes() { if (!db || this.demo) throw new Error(this.demo ? 'The demo is never backed up.' : 'The database is not open yet.'); return db.export(); },   // only SAVED data is backed up, same as Export DB
             cloudSchedule(now) { if (window.CloudBackup && db && !this.demo) window.CloudBackup.schedule(() => db.export(), now ? 0 : 5000); },
             cloudSaveId(p) { window.CloudBackup.setClientId(p, this.cloud.ids[p]); },

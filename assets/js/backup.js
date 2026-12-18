@@ -13,6 +13,9 @@
     const FILE_LATEST = 'gowtham_tracker_latest.db';
     const SNAP_PREFIX = 'gowtham_tracker_', SNAP_RE = /^gowtham_tracker_(\d{4}-\d{2}-\d{2})\.db$/;
     const KEEP_DAILY = 14, KEPT_PREFIX = 'gowtham_tracker_kept_';
+    // Read-only JSON copy of the same saved database, written next to the .db in OneDrive only. Other tools can read
+    // JSON but not .db. The app never reads it back: restore, sync and conflicts use the .db files alone.
+    const FILE_JSON = 'gowtham_tracker_latest.json';
     const G_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
     const MS_SCOPE = 'Files.ReadWrite.AppFolder offline_access';
     const MS_AUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';   // personal Microsoft accounts (OneDrive personal)
@@ -136,7 +139,16 @@
     };
 
     /* ---------- backup logic ---------- */
-    let busy = false, timer = null, lastError = '', pending = false, seq = 0, conflictFile = null;
+    let busy = false, timer = null, lastError = '', pending = false, seq = 0, conflictFile = null, jsonMaker = null;
+    // Best effort: a failure here is recorded for this provider but never fails or undoes the .db backup.
+    async function writeJson(p, P, t, bytes, hash) {
+        if (p !== 'ms' || !jsonMaker || (state.jsonHash || {})[p] === hash) return;
+        try {
+            const text = await jsonMaker(bytes);
+            await P.put(t, FILE_JSON, new TextEncoder().encode(text));
+            state.jsonHash = Object.assign({}, state.jsonHash, { [p]: hash }); setLast(p, { jsonAt: new Date().toISOString(), jsonError: '' });
+        } catch (e) { setLast(p, { jsonError: e.message || String(e) }); }
+    }
     const setLast = (p, patch) => { state.last = Object.assign({}, state.last || {}, { [p]: Object.assign({}, (state.last || {})[p] || {}, patch) }); persist(); };
 
     async function backupNow(getBytes, opts = {}) {
@@ -149,7 +161,12 @@
             for (const p of names) {
                 const P = providers[p];
                 try {
-                    if (!force && (state.lastHash || {})[p] === hash && (state.last || {})[p] && !(state.last[p].error)) { results[p] = 'unchanged'; if (seq === seqAtStart) state.dirty = false; persist(); continue; }
+                    if (!force && (state.lastHash || {})[p] === hash && (state.last || {})[p] && !(state.last[p].error)) {
+                        results[p] = 'unchanged'; if (seq === seqAtStart) state.dirty = false; persist();
+                        // .db already up to date; add the JSON copy if this device has not written it for this data yet (silent, no popup)
+                        if (p === 'ms' && jsonMaker && (state.jsonHash || {})[p] !== hash) { try { await writeJson(p, P, await P.token(false), bytes, hash); } catch (e) { } }
+                        continue;
+                    }
                     const t = await P.token(interactive);
                     let files = await P.list(t);
                     const latest = files.find(f => f.name === FILE_LATEST);
@@ -170,6 +187,7 @@
                     }
                     state.lastHash = Object.assign({}, state.lastHash, { [p]: hash });
                     if (seq === seqAtStart) state.dirty = false; setLast(p, { at: new Date().toISOString(), error: '' }); results[p] = 'ok'; lastError = '';
+                    await writeJson(p, P, t, bytes, hash);
                 } catch (e) {
                     if (e.status === 401 && state[p]) state[p].exp = 0;
                     setLast(p, { error: e.message || String(e) }); results[p] = 'error: ' + (e.message || e); lastError = e.message || String(e);
@@ -206,10 +224,12 @@
             return name;
         },
         disconnect(p) {
-            state.on = Object.assign({}, state.on, { [p]: false }); delete state[p]; if (state.lastHash) delete state.lastHash[p]; if (state.last) delete state.last[p]; if (state.cloudMod) delete state.cloudMod[p]; if (p === 'ms') conflictFile = null;
+            state.on = Object.assign({}, state.on, { [p]: false }); delete state[p]; if (state.lastHash) delete state.lastHash[p]; if (state.last) delete state.last[p]; if (state.cloudMod) delete state.cloudMod[p]; if (state.jsonHash) delete state.jsonHash[p]; if (p === 'ms') conflictFile = null;
             persist(); emit();
         },
         setAuto(v) { state.auto = !!v; persist(); emit(); },
+        // fn(bytes) -> JSON text of that database; called after each successful OneDrive .db backup
+        setJsonMaker(fn) { jsonMaker = typeof fn === 'function' ? fn : null; },
         backupNow,
         /* Called after every save. Waits for quiet, then uploads silently (no popups). */
         schedule(getBytes, delay = 5000) {
