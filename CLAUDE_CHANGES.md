@@ -12,7 +12,7 @@ Lets Claude (or another tool that can write to the OneDrive app folder) change e
 
 Every change is handled **once**: applied, or skipped with a reason. The handled ids are stored inside the database (setting `claudeInbox`, last 1000 ids), so they travel with the backup and another device never applies them again. Leaving old changes in the file is harmless, but Claude should remove them once the result file shows them.
 
-Nothing is deleted in this version, and only the `events` table can be changed. Other files in the drive are never touched by name except these two.
+Nothing is deleted in this version, and only the `events` table can be changed. Pay data (`commitments`, `expense_logs`, `skips`) and settings are in the read-only JSON copy for reading, but the inbox cannot add or change them. Other files in the drive are never touched by name except these two.
 
 ## `claude_changes.json`
 
