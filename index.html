@@ -20,22 +20,22 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%F0%9F%92%B0%3C/text%3E%3C/svg%3E">
     <title>Tracker</title>
     <!-- Everything is local: the app works with no internet connection -->
-    <link rel="stylesheet" href="assets/css/tailwind.css?v=8.0.1">
+    <link rel="stylesheet" href="assets/css/tailwind.css?v=8.1.0">
     <link rel="stylesheet" href="assets/css/fontawesome.min.css">
     <script src="assets/js/sql-wasm.js"></script>
     <script src="assets/js/sql-wasm-binary.js"></script>
     <script src="assets/js/chart.umd.js"></script>
-    <script src="backup-config.js?v=8.0.1"></script>
-    <script src="assets/js/backup.js?v=8.0.1"></script>
-    <script src="assets/js/core.js?v=8.0.1"></script>
-    <script src="assets/js/demo.js?v=8.0.1"></script>
-    <script src="assets/js/app.js?v=8.0.1"></script>
+    <script src="backup-config.js?v=8.1.0"></script>
+    <script src="assets/js/backup.js?v=8.1.0"></script>
+    <script src="assets/js/core.js?v=8.1.0"></script>
+    <script src="assets/js/demo.js?v=8.1.0"></script>
+    <script src="assets/js/app.js?v=8.1.0"></script>
     <!-- Version tags (?v=) above make browsers fetch fresh scripts after each release. Bump them together with appVersion.
          Safety net: if an old cached script still slipped through, reload once instead of showing a broken page. -->
-    <script>(function () { if (window.Core && window.Core.moneyBreakdown && window.combo) return;
+    <script>(function () { if (window.Core && window.Core.moneyBreakdown && window.Core.parseInbox && window.combo) return;
         try { if (sessionStorage.getItem('tracker_stale_reload')) return; sessionStorage.setItem('tracker_stale_reload', '1'); } catch (e) { return; }
         location.reload(); })();</script>
-    <script src="assets/js/alpine.min.js?v=8.0.1" defer></script>
+    <script src="assets/js/alpine.min.js?v=8.1.0" defer></script>
     <script>/* installable + works offline: the service worker keeps the app files; your data never leaves the device except to YOUR drive */
         if ('serviceWorker' in navigator && location.protocol !== 'file:') addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); });</script>
     <style>
@@ -124,6 +124,16 @@
             <button x-show="cloud.conflict" @click="cloudResolve(true)" class="btn btn-ghost">Use OneDrive copy</button>
             <button x-show="cloud.conflict" @click="cloudResolve(false)" class="btn btn-em">Keep this device</button>
             <span class="min-w-0 text-amber-300" x-show="cloud.hint" x-text="cloud.hint"></span>
+        </div>
+    </div>
+    <!-- changes Claude made through claude_changes.json (see CLAUDE_CHANGES.md) -->
+    <div x-show="!loading && claude.show" style="display:none" class="border-t border-sky-500/30 bg-sky-500/10" role="status">
+        <div class="max-w-7xl mx-auto px-3 sm:px-4 py-2 flex flex-wrap items-start gap-2 text-xs text-sky-200">
+            <div class="min-w-0">
+                <div><i class="fa-solid fa-wand-magic-sparkles mr-1"></i><b x-text="claude.items.filter(i => i.ok).length + ' change(s) from Claude applied'"></b><span x-show="claude.items.some(i => !i.ok)" x-text="', ' + claude.items.filter(i => !i.ok).length + ' skipped'"></span>. A copy from before is in Restore… (kept_claude).</div>
+                <div class="mt-1 space-y-0.5"><template x-for="i in claude.items" :key="i.id"><div :class="i.ok ? 'text-emerald-300' : 'text-amber-300'" x-text="'• ' + i.text"></div></template></div>
+            </div>
+            <button @click="claude.show = false" class="btn btn-em ml-auto">OK</button>
         </div>
     </div>
         <div x-show="demo" style="display:none" class="border-t border-amber-500/30 bg-amber-500/10" role="status" data-demo-bar>

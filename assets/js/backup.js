@@ -16,6 +16,8 @@
     // Read-only JSON copy of the same saved database, written next to the .db in OneDrive only. Other tools can read
     // JSON but not .db. The app never reads it back: restore, sync and conflicts use the .db files alone.
     const FILE_JSON = 'gowtham_tracker_latest.json';
+    // Claude changes inbox (OneDrive only): the only other files this code may read or write by name. Never a .db file.
+    const APP_FILES = ['claude_changes.json', 'claude_changes_result.json'];
     const G_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
     const MS_SCOPE = 'Files.ReadWrite.AppFolder offline_access';
     const MS_AUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';   // personal Microsoft accounts (OneDrive personal)
@@ -134,7 +136,12 @@
             },
             async put(t, name, bytes) { const r = await call(GRAPH + '/me/drive/special/approot:/' + encodeURIComponent(name) + ':/content', t, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes }); const j = await r.json().catch(() => ({})); return { modified: j.lastModifiedDateTime || '' }; },
             async get(t, f) { return new Uint8Array(await (await call(GRAPH + '/me/drive/items/' + f.id + '/content', t)).arrayBuffer()); },
-            async del(t, f) { return call(GRAPH + '/me/drive/items/' + f.id, t, { method: 'DELETE' }); }
+            async del(t, f) { return call(GRAPH + '/me/drive/items/' + f.id, t, { method: 'DELETE' }); },
+            // text of a file in the app folder by name; null when it does not exist
+            async getText(t, name) {
+                try { return await (await call(GRAPH + '/me/drive/special/approot:/' + encodeURIComponent(name) + ':/content', t)).text(); }
+                catch (e) { if (e.status === 404) return null; throw e; }
+            }
         }
     };
 
@@ -214,12 +221,12 @@
             state.on = Object.assign({}, state.on, { [p]: true }); persist(); lastError = ''; emit();
         },
         hasSynced(p) { return !!((state.cloudMod || {})[p]); },
-        // Safety copy written before one side replaces the other (shown in Restore…; the newest 5 are kept).
+        // Safety copy written before one side replaces the other (shown in Restore…; the newest 5 of each kind are kept).
         async keepCopy(p, bytes, tag) {
             const P = providers[p], t = await P.token(false).catch(() => P.token(true)), d = new Date(), z = n => String(n).padStart(2, '0');
             const name = `${KEPT_PREFIX}${tag}_${todayStr()}_${z(d.getHours())}-${z(d.getMinutes())}-${z(d.getSeconds())}.db`;
             await P.put(t, name, bytes, null);
-            const old = (await P.list(t)).filter(f => f.name.startsWith(KEPT_PREFIX)).sort((a, b) => String(b.modified).localeCompare(String(a.modified))).slice(5);
+            const old = (await P.list(t)).filter(f => f.name.startsWith(`${KEPT_PREFIX}${tag}_`)).sort((a, b) => String(b.modified).localeCompare(String(a.modified))).slice(5);
             for (const f of old) { try { await P.del(t, f); } catch (e) { } }
             return name;
         },
@@ -261,6 +268,15 @@
         markSynced(p, file) { state.cloudMod = Object.assign({}, state.cloudMod, { [p]: file.modified }); state.dirty = false; if (p === 'ms') conflictFile = null; persist(); emit(); },
         isConnected(p) { return !!(state.on && state.on[p]); },
         async list(p) { const P = providers[p]; return P.list(await P.token(false).catch(() => P.token(true))); },
+        // Claude changes inbox: read / write one of APP_FILES in the OneDrive app folder. Silent (no sign-in popup).
+        async readAppFile(p, name) {
+            if (p !== 'ms' || !APP_FILES.includes(name)) throw new Error('Not allowed: ' + name);
+            const P = providers.ms; return P.getText(await P.token(false), name);
+        },
+        async writeAppFile(p, name, text) {
+            if (p !== 'ms' || !APP_FILES.includes(name)) throw new Error('Not allowed: ' + name);
+            const P = providers.ms; return P.put(await P.token(false), name, new TextEncoder().encode(String(text)));
+        },
         async download(p, file) { const P = providers[p]; return P.get(await P.token(false).catch(() => P.token(true)), file); }
     };
     window.CloudBackup = api;

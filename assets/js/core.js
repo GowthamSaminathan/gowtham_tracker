@@ -568,8 +568,10 @@
         theme: { def: 'system', ok: v => ['system', 'light', 'dark'].includes(v) },     // system = follow prefers-color-scheme
         dbName: { def: '', ok: fileName },                                              // file this data was last imported from
         lastExport: { def: '', ok: fileName },                                          // file name of the last Export DB
-        exportPending: { def: '0', ok: v => v === '0' || v === '1' }                    // 1 = data changed since the last export / import
+        exportPending: { def: '0', ok: v => v === '0' || v === '1' },                   // 1 = data changed since the last export / import
+        claudeInbox: { def: '', ok: v => v === '' || (v.length <= 200000 && isJSONObject(v)) }       // which Claude changes were already handled (see CLAUDE_CHANGES.md)
     };
+    function isJSONObject(v) { try { const o = JSON.parse(v); return !!o && typeof o === 'object' && !Array.isArray(o); } catch (e) { return false; } }
     function readSettings(db) {
         const out = Object.fromEntries(Object.entries(SETTINGS).map(([k, s]) => [k, s.def]));
         try { rowsOf(db, 'SELECT key, value FROM settings').forEach(r => { const s = SETTINGS[r.key], v = String(r.value); if (s && s.ok(v)) out[r.key] = v; }); } catch (e) { /* no settings table yet -> defaults */ }
@@ -579,6 +581,126 @@
         const s = SETTINGS[key], v = String(value);
         if (!s || !s.ok(v)) throw new Error(`Invalid setting ${key}=${v}`);
         db.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, v]);
+    }
+
+    /* ------------------------------------------------------------------ Claude changes inbox (format: CLAUDE_CHANGES.md)
+     * Claude writes claude_changes.json next to the backup in OneDrive. The app reads it, checks every change, and applies
+     * the good ones to the events table in ONE transaction, together with the list of change ids it has handled (stored in
+     * the database itself, so it travels with the backup and no change is applied twice, on any device).
+     * v1 can add an event / task / note, change fields of one, and tick a task done or open. It never deletes anything. */
+    const INBOX = { file: 'claude_changes.json', resultFile: 'claude_changes_result.json', format: 1, maxBytes: 256 * 1024, maxChanges: 200, maxIds: 1000, maxLog: 300, maxNotes: 5000 };
+    const INBOX_ID = /^[A-Za-z0-9._:-]{1,64}$/, INBOX_OPS = ['add', 'update', 'done', 'undone'], INBOX_KEYS = ['id', 'op', 'table', 'rowId', 'fields', 'expect', 'why'];
+    const INBOX_FIELDS = { title: 'text', kind: 'text', eventDate: 'text', repeatUnit: 'text', repeatEvery: 'int', endDate: 'text', notes: 'text', priority: 'int' };
+    const isPlainObj = o => !!o && typeof o === 'object' && !Array.isArray(o);
+    // Whole-file checks. Any problem here rejects the file as a whole and nothing is applied.
+    function parseInbox(text) {
+        if (text === null || text === undefined) return { missing: true, changes: [] };
+        text = String(text).replace(/^\ufeff/, '');
+        if (!text.trim()) return { changes: [] };
+        if (text.length > INBOX.maxBytes) return { error: `the file is too large (max ${INBOX.maxBytes} bytes)` };
+        let doc; try { doc = JSON.parse(text); } catch (e) { return { error: 'the file is not valid JSON (' + e.message + ')' }; }
+        if (!isPlainObj(doc)) return { error: 'the file must hold one JSON object' };
+        if (doc.format !== INBOX.format) return { error: `"format" must be ${INBOX.format}` };
+        if (!Array.isArray(doc.changes)) return { error: '"changes" must be a list' };
+        if (doc.changes.length > INBOX.maxChanges) return { error: `too many changes (max ${INBOX.maxChanges})` };
+        const seen = new Set();
+        for (let i = 0; i < doc.changes.length; i++) {
+            const c = doc.changes[i];
+            if (!isPlainObj(c)) return { error: `change ${i + 1} is not an object` };
+            if (typeof c.id !== 'string' || !INBOX_ID.test(c.id)) return { error: `change ${i + 1} has a missing or invalid "id"` };
+            if (seen.has(c.id)) return { error: `the id "${c.id}" is used twice` };
+            seen.add(c.id);
+        }
+        return { changes: doc.changes };
+    }
+    function readInboxLog(db) {
+        let o = {}; try { o = JSON.parse(readSettings(db).claudeInbox || '{}'); } catch (e) { o = {}; }
+        return { ids: Array.isArray(o.ids) ? o.ids.filter(x => typeof x === 'string') : [], log: Array.isArray(o.log) ? o.log.filter(isPlainObj) : [] };
+    }
+    const evRow = r => { const o = {}; for (const k in r) o[k] = r[k] === null ? '' : r[k]; o.repeatUnit = ENUMS.repeatUnit.includes(o.repeatUnit) ? o.repeatUnit : 'None'; o.repeatEvery = toInt(o.repeatEvery) || 1; o.endDate = validISO(o.endDate) ? o.endDate : ''; o.doneDate = validISO(o.doneDate) ? o.doneDate : ''; o.priority = priorityOf(o); return o; };
+    // Same duplicate test as the CSV import: kind, title, date, repeat and (for notes) the text.
+    const eventKey = r => [r.kind, String(r.title).trim().toLowerCase(), r.eventDate || '', r.repeatUnit, r.repeatEvery, r.endDate || '', r.kind === 'Note' ? String(r.notes || '').trim() : ''].join('|');
+    const sameVal = (a, b) => String(a ?? '') === String(b ?? '');
+    // Checks the "fields" of an add / update. Returns an error text, or '' when they are fine.
+    function checkInboxFields(f) {
+        if (!isPlainObj(f) || !Object.keys(f).length) return '"fields" must list at least one field';
+        for (const [k, v] of Object.entries(f)) {
+            const ty = INBOX_FIELDS[k];
+            if (!ty) return `the field "${k}" cannot be set`;
+            if (ty === 'int' && !(Number.isInteger(v))) return `"${k}" must be a whole number`;
+            if (ty === 'text' && typeof v !== 'string') return `"${k}" must be text`;
+        }
+        if ('priority' in f && ![0, 1, 2].includes(f.priority)) return '"priority" must be 0, 1 or 2';
+        if ('notes' in f && f.notes.length > INBOX.maxNotes) return `"notes" is too long (max ${INBOX.maxNotes})`;
+        if ('endDate' in f && f.endDate !== '' && !validISO(f.endDate)) return '"endDate" must be a date like 2027-01-31, or empty';
+        return '';
+    }
+    // Applies the changes that were not handled before. Throws only on a database error; the transaction then undoes
+    // everything (changes AND the handled-id list), so a later try starts clean.
+    function applyInbox(db, changes, today, at) {
+        const st = readInboxLog(db), done = new Set(st.ids), results = [];
+        const rows = rowsOf(db, 'SELECT * FROM events ORDER BY id').map(evRow), byId = new Map(rows.map(r => [Number(r.id), r]));
+        const skip = reason => ({ status: 'skipped', reason });
+        const one = c => {
+            const extra = Object.keys(c).filter(k => !INBOX_KEYS.includes(k));
+            if (extra.length) return skip(`unknown key "${extra[0]}"`);
+            if (!INBOX_OPS.includes(c.op)) return skip('"op" must be add, update, done or undone');
+            if (c.table !== 'events') return skip('"table" must be "events"');
+            if (c.op === 'add') {
+                if ('rowId' in c || 'expect' in c) return skip('an add has no "rowId" or "expect"');
+                const bad = checkInboxFields(c.fields); if (bad) return skip(bad);
+                const r = { title: '', kind: 'Task', eventDate: '', repeatUnit: 'None', repeatEvery: 1, endDate: '', doneDate: '', notes: '', priority: 0, ...c.fields };
+                r.title = r.title.trim();
+                const v = validateEvent(r), k = Object.keys(v); if (k.length) return skip(v[k[0]]);
+                if (rows.some(x => eventKey(x) === eventKey(r))) return skip('a row like this already exists');
+                r.id = rows.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
+                db.run(INS('events'), dbValues('events', r));
+                const saved = evRow(rowsOf(db, `SELECT * FROM events WHERE id = ${Number(r.id)}`)[0]);
+                rows.push(saved); byId.set(Number(saved.id), saved);
+                return { status: 'applied', rowId: saved.id, title: saved.title };
+            }
+            const id = toInt(c.rowId), row = id ? byId.get(id) : null;
+            if (!row) return skip('no row with this "rowId"');
+            if (!isPlainObj(c.expect) || typeof c.expect.title !== 'string') return skip('"expect" must give the row\'s current "title"');
+            for (const [k, v] of Object.entries(c.expect)) {
+                if (!(k in INBOX_FIELDS) && k !== 'doneDate') return skip(`"expect" cannot check "${k}"`);
+                if (!sameVal(row[k], v)) return { status: 'skipped', reason: `the row was changed in the app since Claude read it ("${k}" is different now)`, rowId: id, title: row.title };
+            }
+            let next;
+            if (c.op === 'update') {
+                const bad = checkInboxFields(c.fields); if (bad) return skip(bad);
+                next = { ...row, ...c.fields }; next.title = String(next.title).trim();
+                if (next.kind === 'Note') Object.assign(next, { eventDate: '', repeatUnit: 'None', repeatEvery: 1, endDate: '', doneDate: '' });
+                if (next.repeatUnit === 'None') { next.repeatEvery = 1; next.endDate = ''; }
+                const v = validateEvent(next), k = Object.keys(v); if (k.length) return { ...skip(v[k[0]]), rowId: id, title: row.title };
+                if (Object.keys(next).every(f => sameVal(next[f], row[f]))) return { status: 'skipped', reason: 'nothing to change', rowId: id, title: row.title };
+            } else {
+                if ('fields' in c) return skip('done / undone take no "fields"');
+                if (row.kind !== 'Task') return { status: 'skipped', reason: 'only a task can be ticked', rowId: id, title: row.title };
+                const isDone = eventDone(row, today);
+                if (c.op === 'done' && isDone) return { status: 'skipped', reason: 'already done', rowId: id, title: row.title };
+                if (c.op === 'undone' && !isDone) return { status: 'skipped', reason: 'not done', rowId: id, title: row.title };
+                next = { ...row, doneDate: c.op === 'done' ? (eventDates(row, today).cur || today) : '' };      // same as ticking it in the app
+            }
+            db.run(UPSERT('events'), dbValues('events', next));
+            const saved = evRow(rowsOf(db, `SELECT * FROM events WHERE id = ${id}`)[0]);
+            Object.keys(row).forEach(k => delete row[k]); Object.assign(row, saved);
+            return { status: 'applied', rowId: id, title: saved.title };
+        };
+        return inTx(db, () => {
+            for (const c of changes) {
+                if (done.has(c.id)) continue;
+                const r = { id: c.id, op: String(c.op ?? '').slice(0, 10), ...one(c), at };
+                if (r.title !== undefined) r.title = String(r.title).slice(0, 200);
+                results.push(r); done.add(c.id);
+            }
+            if (results.length) {
+                const ids = [...st.ids, ...results.map(r => r.id)].slice(-INBOX.maxIds), log = [...st.log, ...results].slice(-INBOX.maxLog);
+                writeSetting(db, 'claudeInbox', JSON.stringify({ ids, log }));
+                if (results.some(r => r.status === 'applied')) writeSetting(db, 'exportPending', '1');
+            }
+            return { results, applied: results.filter(r => r.status === 'applied').length };
+        });
     }
 
     /* ------------------------------------------------------------------ validation (returns {field: message}) */
@@ -643,7 +765,7 @@
         toInt, toMoney, addTo, pad2, isLeap, daysInMonth, iso, isISO, isMonthKey, ymd, validISO, todayISO, monthKey, monthStart, monthEnd, clampDay, addMonths, addDays, daysBetween, fmtDate,
         occurrencesOf, everyOf, frequencyLabel, needsDueMonth, PRIORITIES, priorityOf, eventDates, eventDone, eventClosed, eventOccurrence, repeatLabel, seriesEnd, parseCSV, parseDate, eventsFromCSV, EVENT_CSV_COLUMNS, occKey, buildPaidIndex, buildSkipIndex, pauseActive, isArchived, statusOf, payTarget, makeWindow, previousWindow, shiftSelection, sanitizeSelection, analyze, trend, breakdownMode, moneyBreakdown, nextEventDate, eventState,
         buildLogQuery, queryAll, rowsOf, listTables, getVersion, createSchema, INS, UPSERT, dbValues, inTx, ensureSchema, readSettings, writeSetting,
-        validateCommitment, validateLog, validateEvent
+        validateCommitment, validateLog, validateEvent, INBOX, parseInbox, readInboxLog, applyInbox
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = root.Core;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -111,7 +111,7 @@
             lPage: 0, lPageSize: 25, lStale: false,
             ef: BLANK_EF(), showEvFilters: false, evImport: { show: false, name: '', rows: [], skipped: [], dupes: 0 },
             dash: { mode: 'this', fromM: m0, fromY: y0, toM: m0, toY: y0, year: y0 }, dueRange: 'window', dueRanges: DUE_RANGES, dueF: BLANK_DUEF(), dueSel: [], showDueFilters: false, bdMode: 'auto', bdGroup: 'category',
-            settings: { autoSave: false, theme: 'system', dbName: '', lastExport: '', exportPending: false }, sysDark: true, appVersion: '8.0.1',
+            settings: { autoSave: false, theme: 'system', dbName: '', lastExport: '', exportPending: false }, sysDark: true, appVersion: '8.1.0',
             modal: { show: false, kind: 'c', isNew: false, item: null, orig: null },
             toast: { show: false, message: '', type: 'success' },
             dueFilter: 'All', colors: COLOR, lSel: [], note: { show: false, title: '', text: '', draft: '', k: '', row: null },
@@ -1322,6 +1322,7 @@
                 B.onChange(sync); { const c = B.config(); this.cloud.ids = { google: c.googleClientId, ms: c.msClientId }; } this.cloud.redirect = B.redirectUri(); sync();
                 if (B.setJsonMaker) B.setJsonMaker(bytes => this.cloudJson(bytes));      // OneDrive also gets a read-only JSON copy
                 document.addEventListener('visibilitychange', () => { if (!document.hidden) this.cloudSync(); });      // back in front: another device may have saved
+                setInterval(() => { if (!document.hidden) this.cloudSync(); }, 30 * 60 * 1000);                     // left open: check again every 30 minutes
             },
             get hasData() { return this.commitments.length + this.expenseLogs.length + this.events.length > 0; },
             // The demo never touches the cloud: sample data must not be uploaded over (or mixed with) a real backup.
@@ -1341,7 +1342,7 @@
             async cloudSync(interactive) {
                 const B = window.CloudBackup; if (!B || this.demo || !B.isConnected('ms') || this._syncBusy || !db) return;
                 if (!interactive && (this.modal.show || this.note.show || this.evImport.show)) return;          // something is being edited: check again next time
-                this._syncBusy = true; const c = this.cloud; c.hint = '';
+                this._syncBusy = true; const c = this.cloud; c.hint = ''; let inSync = false;
                 try {
                     const r = await B.checkSync('ms', !!interactive);
                     c.needSignin = r.action === 'signin';
@@ -1352,10 +1353,51 @@
                     if (act === 'conflict' && !this.hasData && !editing) act = 'load';                // an empty device has nothing to lose
                     if (act === 'conflict') { c.conflict = r.file; return; }
                     c.conflict = null;
-                    if (act === 'load') { if (await this.importBytes(await B.download('ms', r.file), r.file.name, true)) { B.markSynced('ms', r.file); this.showToast('Loaded the newer copy from OneDrive.', 'info'); } }
-                    else if ((act === 'upload' || act === 'empty') && !editing) await B.backupNow(() => this.cloudBytes(), { interactive: false, force: true });
+                    if (act === 'load') { if (await this.importBytes(await B.download('ms', r.file), r.file.name, true)) { B.markSynced('ms', r.file); inSync = true; this.showToast('Loaded the newer copy from OneDrive.', 'info'); } }
+                    else if ((act === 'upload' || act === 'empty') && !editing) { await B.backupNow(() => this.cloudBytes(), { interactive: false, force: true }); inSync = true; }
+                    else if (act === 'none') inSync = true;
                 } catch (e) { c.hint = 'OneDrive check failed: ' + (e.message || e); }
                 finally { this._syncBusy = false; }
+                if (inSync) await this.claudeInbox();          // only when this device and OneDrive are in step
+            },
+            /* ----- Claude changes inbox (format: CLAUDE_CHANGES.md) -----
+             * OneDrive file claude_changes.json -> checked and applied here with the app's own rules -> saved and backed up
+             * as usual. Runs only when nothing is being edited and there is no conflict. Every change is handled once
+             * (the handled ids are stored in the database). A safety copy of the data is saved to OneDrive first. */
+            claude: { show: false, items: [] },
+            claudeIdle() { return !!db && !this.demo && !this.cloud.conflict && !this.draftCount && this.saveState === 'saved' && !this.modal.show && !this.note.show && !this.evImport.show; },
+            async claudeInbox() {
+                const B = window.CloudBackup;
+                if (!B || !B.readAppFile || !B.isConnected('ms') || this._inboxBusy || !this.claudeIdle()) return;
+                this._inboxBusy = true;
+                try {
+                    const text = await B.readAppFile('ms', C.INBOX.file);
+                    const p = C.parseInbox(text);
+                    if (p.missing) return;
+                    if (p.error) { await this.claudeReport(text, [], p.error); return; }
+                    const handled = new Set(C.readInboxLog(db).ids);
+                    if (!p.changes.some(c => !handled.has(c.id)) || !this.claudeIdle()) return;
+                    await B.keepCopy('ms', db.export(), 'claude');        // safety copy; if it fails, nothing is applied
+                    if (!this.claudeIdle()) return;                        // something changed while it was uploading: next time
+                    let r;
+                    try { r = C.applyInbox(db, p.changes, this.today, new Date().toISOString()); }
+                    catch (e) { console.error(e); await this.claudeReport(text, [], 'could not apply (nothing was changed): ' + (e.message || e)); return; }
+                    if (!r.results.length) return;
+                    this.loadDataFromDB();
+                    if (r.applied) this.settings.exportPending = true;
+                    this.writeStore(true);                                 // saved on this device and backed up (.db + .json)
+                    await this.claudeReport(text, r.results, '');
+                    this.claude = { show: true, items: r.results.map(x => ({ id: x.id, ok: x.status === 'applied', text: (x.status === 'applied' ? { add: 'Added', update: 'Changed', done: 'Ticked done', undone: 'Re-opened' }[x.op] || 'Changed' : 'Skipped') + ': ' + (x.title || '(no title)') + (x.status === 'applied' ? '' : ' - ' + x.reason) })) };
+                } catch (e) { console.warn('Claude changes inbox:', e); }
+                finally { this._inboxBusy = false; }
+            },
+            // Writes claude_changes_result.json, so Claude can see what happened. A file error is reported once per file version.
+            async claudeReport(text, results, fileError) {
+                const key = 'tracker_claude_report', sig = fileError ? fileError + '|' + String(text || '').length + '|' + String(text || '').slice(0, 200) : '';
+                if (fileError && store.get(key) === sig) return;
+                const out = { app: 'Tracker', appVersion: this.appVersion, at: new Date().toISOString(), file: C.INBOX.file, fileError: fileError || '', thisRun: results, recent: C.readInboxLog(db).log.slice().reverse() };
+                try { await window.CloudBackup.writeAppFile('ms', C.INBOX.resultFile, JSON.stringify(out, null, 1)); store.set(key, sig); }
+                catch (e) { console.warn('Could not write the Claude result file:', e); }
             },
             async cloudLoginMs() { await this.cloudConnect('ms'); },      // from the sign-in banner (a tap, so the popup is allowed)
             // Both sides changed: the copy that loses is first saved to OneDrive as "gowtham_tracker_kept_…" (see Restore…).

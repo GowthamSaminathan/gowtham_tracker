@@ -5,7 +5,7 @@ A private tracker for recurring payments, everyday expenses, events and tasks. I
 - **Use it:** <https://tracker.gowthams.com>
 - **Try it with sample data:** <https://tracker.gowthams.com/?demo=1>
 
-Current version: 8.0.1
+Current version: 8.1.0
 
 ## What it does
 
@@ -129,13 +129,15 @@ Backup is optional. It sends the saved database from your device straight to **y
 | Loads the newer copy when the app opens | Yes | No, use Restore |
 | Sign-in lasts | About a day | About an hour |
 
-What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day for the last 14 days, and up to five "kept" copies made when one side replaced the other. OneDrive also gets `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data (all tables), written after each successful backup. The app never reads it back; restore and sync use the .db files only. (The file names in the drive are unchanged from earlier versions so existing backups keep working.)
+What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day for the last 14 days, and up to five "kept" copies of each kind (made when one side replaced the other, or before changes from Claude). OneDrive also gets `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data (all tables), written after each successful backup. The app never reads it back; restore and sync use the .db files only. (The file names in the drive are unchanged from earlier versions so existing backups keep working.)
 
 **How sync decides (OneDrive).** When the app opens or comes back to the front it compares this device with the drive:
 
 - The drive is newer and nothing changed here: the drive copy is loaded.
 - Only this device changed, or the drive is empty: this device is uploaded.
 - Both changed, or this device has data and has never synced: the app asks which copy to keep. The copy that loses is saved to the drive first as a "kept" copy, so it can still be restored.
+
+**Changes from Claude (OneDrive).** If the app folder has a `claude_changes.json` file, the app applies the changes in it with its own rules once the device is in step with the drive and nothing is being edited, after saving a safety copy. Each change is applied once, an edit made in the app wins, and nothing is deleted. See [CLAUDE_CHANGES.md](CLAUDE_CHANGES.md) for the file format and how to undo.
 
 A device never replaces a drive copy it has not seen. The header shows the state: *Backed up 9:41 · auto*, *Backup pending*, *Choose a copy*, *Sign in to sync* or *Backup failed*.
 
@@ -200,6 +202,7 @@ The database is small by design: a few hundred bytes per row, so many years of u
 | `assets/js/app.js` | Screen logic (Alpine.js component) |
 | `assets/js/backup.js` | OneDrive and Google Drive backup |
 | `assets/js/demo.js` | Sample data for the demo |
+| `CLAUDE_CHANGES.md`, `tests/` | Format of the Claude changes inbox, and its tests |
 | `backup-config.js` | Optional public client IDs |
 | `oauth.html` | Landing page of the OneDrive sign-in window |
 | `sw.js`, `manifest.webmanifest`, `assets/icons/` | Offline cache and install-as-app |
@@ -222,10 +225,11 @@ npm run build
 
 When releasing, change the version in three places so browsers and installed apps pick up the new files: `appVersion` in `assets/js/app.js`, `VERSION` in `sw.js`, and the `?v=` tags in `index.html`.
 
-`assets/js/core.js` has no screen code and can be loaded in Node together with the bundled sql.js to test date rules or upgrade a database file outside the browser.
+`assets/js/core.js` has no screen code and can be loaded in Node together with the bundled sql.js to test date rules or upgrade a database file outside the browser. `node tests/claude-inbox.test.js` checks the Claude changes inbox.
 
 ## Recent changes
 
+- **8.1.0** Changes from Claude: the app applies `claude_changes.json` from the OneDrive app folder with its own rules (add, change, tick or re-open events, tasks and notes; never delete), after a safety copy, once per change, and shows what changed. The app also checks OneDrive every 30 minutes while it stays open. "Kept" copies are now limited to five of each kind. See CLAUDE_CHANGES.md.
 - **8.0.1** OneDrive backup also writes `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data, so tools that cannot open a .db file can read it. The .db backup, restore and sync work exactly as before.
 - **8.0** Priority colours (normal, yellow, red) for events, tasks and notes, sorted to the top. New rows start as a task. Fixes: the day now rolls over while the app stays open; a cloud check no longer replaces data under an open editor; "Mark paid" on a commitment that has not started yet skips a first date already paid. Database format 8 (one new column).
 - **7.0** Events tab: notes editor, a Note kind without a date, end dates, search and filters, bulk import from CSV. Export of what each tab is showing, and of the dashboard. Reminders on the dashboard. Database format 7 (one new column).
