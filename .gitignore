@@ -10,3 +10,7 @@ gowtham_export_*.csv
 # exports (new file names)
 tracker_export_*.csv
 tracker_*.csv
+
+# yearly spending files and prompts are private
+claude_spending*.json
+spending_prompt_*.txt

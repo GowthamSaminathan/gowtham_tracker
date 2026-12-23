@@ -17,7 +17,8 @@
     // JSON but not .db. The app never reads it back: restore, sync and conflicts use the .db files alone.
     const FILE_JSON = 'gowtham_tracker_latest.json';
     // Claude changes inbox (OneDrive only): the only other files this code may read or write by name. Never a .db file.
-    const APP_FILES = ['claude_changes.json', 'claude_changes_result.json'];
+    // Yearly spending files (SPENDING.md): the list, its result, and (read only) the file of one year.
+    const APP_FILES = ['claude_changes.json', 'claude_changes_result.json', 'claude_spending.json', 'claude_spending_result.json'], YEAR_FILE = /^claude_spending_\d{4}\.json$/;
     const G_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
     const MS_SCOPE = 'Files.ReadWrite.AppFolder offline_access';
     const MS_AUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';   // personal Microsoft accounts (OneDrive personal)
@@ -270,7 +271,7 @@
         async list(p) { const P = providers[p]; return P.list(await P.token(false).catch(() => P.token(true))); },
         // Claude changes inbox: read / write one of APP_FILES in the OneDrive app folder. Silent (no sign-in popup).
         async readAppFile(p, name) {
-            if (p !== 'ms' || !APP_FILES.includes(name)) throw new Error('Not allowed: ' + name);
+            if (p !== 'ms' || !(APP_FILES.includes(name) || YEAR_FILE.test(name))) throw new Error('Not allowed: ' + name);
             const P = providers.ms; return P.getText(await P.token(false), name);
         },
         async writeAppFile(p, name, text) {

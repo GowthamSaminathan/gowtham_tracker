@@ -26,7 +26,7 @@ const dark = { '--white': rgb('#ffffff') }, light = { '--white': rgb(colors.slat
 }));
 
 module.exports = {
-    content: ['../index.html', '../assets/js/app.js'],
+    content: ['../index.html', '../assets/js/app.js', '../assets/js/spending.js'],
     future: { hoverOnlyWhenSupported: true },          // no "sticky" hover colours after a tap on phones / tablets
     theme: {
         extend: {

@@ -20,22 +20,25 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%F0%9F%92%B0%3C/text%3E%3C/svg%3E">
     <title>Tracker</title>
     <!-- Everything is local: the app works with no internet connection -->
-    <link rel="stylesheet" href="assets/css/tailwind.css?v=8.2.0">
+    <link rel="stylesheet" href="assets/css/tailwind.css?v=8.3.0">
     <link rel="stylesheet" href="assets/css/fontawesome.min.css">
     <script src="assets/js/sql-wasm.js"></script>
     <script src="assets/js/sql-wasm-binary.js"></script>
     <script src="assets/js/chart.umd.js"></script>
-    <script src="backup-config.js?v=8.2.0"></script>
-    <script src="assets/js/backup.js?v=8.2.0"></script>
-    <script src="assets/js/core.js?v=8.2.0"></script>
-    <script src="assets/js/demo.js?v=8.2.0"></script>
-    <script src="assets/js/app.js?v=8.2.0"></script>
+    <script src="backup-config.js?v=8.3.0"></script>
+    <script src="assets/js/backup.js?v=8.3.0"></script>
+    <script src="assets/js/core.js?v=8.3.0"></script>
+    <script src="assets/js/demo.js?v=8.3.0"></script>
+    <script src="assets/js/spending-core.js?v=8.3.0"></script>
+    <script src="assets/js/spending-prompt.js?v=8.3.0"></script>
+    <script src="assets/js/spending.js?v=8.3.0"></script>
+    <script src="assets/js/app.js?v=8.3.0"></script>
     <!-- Version tags (?v=) above make browsers fetch fresh scripts after each release. Bump them together with appVersion.
          Safety net: if an old cached script still slipped through, reload once instead of showing a broken page. -->
-    <script>(function () { if (window.Core && window.Core.moneyBreakdown && window.Core.parseInbox && window.combo) return;
+    <script>(function () { if (window.Core && window.Core.moneyBreakdown && window.Core.parseInbox && window.combo && window.Spending && window.SpendCore.prompt) return;
         try { if (sessionStorage.getItem('tracker_stale_reload')) return; sessionStorage.setItem('tracker_stale_reload', '1'); } catch (e) { return; }
         location.reload(); })();</script>
-    <script src="assets/js/alpine.min.js?v=8.2.0" defer></script>
+    <script src="assets/js/alpine.min.js?v=8.3.0" defer></script>
     <script>/* installable + works offline: the service worker keeps the app files; your data never leaves the device except to YOUR drive */
         if ('serviceWorker' in navigator && location.protocol !== 'file:') addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); });</script>
     <style>
@@ -60,7 +63,7 @@
                 <div class="min-w-0">
                     <h1 class="text-base font-bold tracking-tight text-white flex items-center gap-2 min-w-0">
                         <span class="truncate">Tracker</span>
-                        <span class="hidden sm:inline-block shrink-0 text-[10px] bg-sky-500/10 text-sky-400 border border-sky-500/30 px-2 py-0.5 rounded-full font-mono uppercase tracking-wider" x-text="'v' + appVersion">v5.0</span>
+                        <span class="hidden sm:inline-block lg:hidden 2xl:inline-block shrink-0 text-[10px] bg-sky-500/10 text-sky-400 border border-sky-500/30 px-2 py-0.5 rounded-full font-mono uppercase tracking-wider" x-text="'v' + appVersion">v5.0</span>
                     </h1>
                 </div>
             </div>
@@ -78,6 +81,9 @@
                 </button>
                 <button @click="tab = 'events'" :class="tab === 'events' ? 'bg-sky-500 text-onaccent font-semibold shadow-sm shadow-sky-500/30' : 'text-slate-400 hover:text-white'" class="px-3 py-1.5 rounded-lg text-xs transition flex items-center gap-2 whitespace-nowrap">
                     <i class="fa-solid fa-calendar-check"></i> <span>Events<span class="hidden xl:inline"> &amp; Tasks</span></span><span x-show="reminders.n" style="display:none" class="min-w-[1.1rem] h-[1.1rem] px-1 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold leading-[1.1rem] text-center" x-text="reminders.n" :title="reminders.n + ' task(s) or event(s) for today or overdue'"></span>
+                </button>
+                <button @click="tab = 'spending'" :class="tab === 'spending' ? 'bg-sky-500 text-onaccent font-semibold shadow-sm shadow-sky-500/30' : 'text-slate-400 hover:text-white'" class="px-3 py-1.5 rounded-lg text-xs transition flex items-center gap-2 whitespace-nowrap">
+                    <i class="fa-solid fa-wallet"></i> <span><span class="hidden 2xl:inline">My </span>Spending</span>
                 </button>
                 <button @click="tab = 'settings'" :class="tab === 'settings' ? 'bg-sky-500 text-onaccent font-semibold shadow-sm shadow-sky-500/30' : 'text-slate-400 hover:text-white'" class="px-3 py-1.5 rounded-lg text-xs transition flex items-center gap-2 whitespace-nowrap">
                     <i class="fa-solid fa-gear"></i> Settings
@@ -749,6 +755,9 @@
         </div>
 
         <!-- ======================= SETTINGS ======================= -->
+        <!-- ======================= MY SPENDING (one year of statements; drawn by assets/js/spending.js) ======================= -->
+        <div x-show="tab === 'spending'" style="display:none" data-nosave><div id="spendRoot" class="space-y-3 min-w-0" x-ignore></div></div>
+
         <div x-show="tab === 'settings'" style="display:none" class="space-y-3 max-w-3xl mx-auto" data-nosave>
             <div class="card p-4"><h2 class="text-sm font-bold text-white"><i class="fa-solid fa-gear text-sky-400 mr-1"></i> Settings</h2>
                 <p class="text-xs text-slate-400">Saved inside the database, so they travel with Export DB / Import DB. (The theme is also remembered in this browser so it loads without a flash.)</p></div>
@@ -1024,6 +1033,10 @@
         <button @click="tab = 'events'" :class="tab === 'events' ? 'text-sky-400' : 'text-slate-400'" class="flex flex-col items-center py-1 px-2 rounded-xl text-[10px] font-medium">
             <span class="relative"><i class="fa-solid fa-calendar-check text-base mb-0.5"></i><span x-show="reminders.n" style="display:none" class="absolute -top-1.5 -right-2.5 min-w-[1rem] h-4 px-1 rounded-full bg-amber-500 text-slate-950 text-[9px] font-bold leading-4 text-center" x-text="reminders.n"></span></span>
             <span>Events</span>
+        </button>
+        <button @click="tab = 'spending'" :class="tab === 'spending' ? 'text-sky-400' : 'text-slate-400'" class="flex flex-col items-center py-1 px-2 rounded-xl text-[10px] font-medium">
+            <i class="fa-solid fa-wallet text-base mb-0.5"></i>
+            <span>Spending</span>
         </button>
         <button @click="tab = 'settings'" :class="tab === 'settings' ? 'text-sky-400' : 'text-slate-400'" class="flex flex-col items-center py-1 px-2 rounded-xl text-[10px] font-medium">
             <i class="fa-solid fa-gear text-base mb-0.5"></i>

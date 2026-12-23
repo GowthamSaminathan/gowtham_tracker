@@ -1,7 +1,7 @@
 /* app.js - Alpine component. All date/status/SQL logic lives in core.js (window.Core). */
 (function () {
     'use strict';
-    const C = window.Core;
+    const C = window.Core, SP = window.SpendCore, Spending = window.Spending;
     const LS_PRIV = 'tracker_privacy', LS_DEMO_OFF = 'tracker_demo_off', SS_DEMO = 'tracker_demo', MASK = '••••';
     let PRIV = false;                               // mirrors the component's privacy switch for Chart.js callbacks
     const LS_KEY = 'sqlite_db_b64', LS_REJECTED = 'sqlite_db_rejected_backup', LS_DASH = 'tracker_dash_v1', LS_THEME = 'tracker_theme';   // LS_THEME mirrors the DB setting so the theme is right before the DB loads
@@ -111,14 +111,14 @@
             lPage: 0, lPageSize: 25, lStale: false,
             ef: BLANK_EF(), showEvFilters: false, evImport: { show: false, name: '', rows: [], skipped: [], dupes: 0 },
             dash: { mode: 'this', fromM: m0, fromY: y0, toM: m0, toY: y0, year: y0 }, dueRange: 'window', dueRanges: DUE_RANGES, dueF: BLANK_DUEF(), dueSel: [], showDueFilters: false, bdMode: 'auto', bdGroup: 'category',
-            settings: { autoSave: false, theme: 'system', dbName: '', lastExport: '', exportPending: false }, sysDark: true, appVersion: '8.2.0',
+            settings: { autoSave: false, theme: 'system', dbName: '', lastExport: '', exportPending: false }, sysDark: true, appVersion: '8.3.0',
             modal: { show: false, kind: 'c', isNew: false, item: null, orig: null },
             toast: { show: false, message: '', type: 'success' },
             dueFilter: 'All', colors: COLOR, lSel: [], note: { show: false, title: '', text: '', draft: '', k: '', row: null },
             loading: true, loadError: '', saveState: 'saved', isDesktop: true,
             _saveTimer: null, _toastTimer: null, _logTimer: null,
             fmtDate: C.fmtDate, fmtAmt, parseAmt,
-            privacy: false, demo: false, skips: [], dueOpen: '',
+            privacy: false, demo: false, skips: [], dueOpen: '', spendYears: 0,
             /* Privacy mask: amounts become "AED ••••" and payment names keep only their first letters ("Re••••").
              * It is a display setting of this browser only - the data, exports and backups are never changed. */
             money(v, c) { return this.privacy ? (c ? c + ' ' : '') + MASK : fmtMoney(v, c); },
@@ -126,6 +126,7 @@
             togglePrivacy() {
                 this.privacy = !this.privacy; PRIV = this.privacy; store.set(LS_PRIV, this.privacy ? '1' : '0');
                 if (this.tab === 'dashboard') { this.destroyCharts(); this.$nextTick(() => this.drawCharts()); }
+                Spending.reload();
                 this.showToast(this.privacy ? 'Amounts and payment names are masked on this device.' : 'Amounts and names are visible again.', 'info');
             },
 
@@ -154,6 +155,7 @@
                 this.$watch('lPage', () => { clearTimeout(this._logTimer); this._logTimer = setTimeout(() => this.runLogQuery(), 30); });
                 this.$watch('chartKey', () => this.$nextTick(() => this.drawCharts()));
                 this.$watch('tab', t => { if (t !== 'dashboard') this.destroyCharts(); else setTimeout(() => this.drawCharts(), 40); });   // hidden dashboard does no work
+                this.$watch('tab', t => { if (t === 'spending') this.$nextTick(() => this.openSpending()); else Spending.unmount(); });
                 // restore the last dashboard selection (validated; never trusted blindly)
                 try {
                     const sv = JSON.parse(store.get(LS_DASH) || 'null');
@@ -211,6 +213,7 @@
                     d.events.forEach(r => db.run(C.INS('events'), C.dbValues('events', r)));
                     d.skips.forEach(k => db.run(SKIP_INS, [k.commitmentId, k.commitmentDate]));
                 });
+                const t = C.todayISO(), y = C.ymd(t)[0]; [y - 1, y].forEach(n => { const p = SP.checkFile(SP.sample(n, t)); if (p.data) SP.saveYear(db, p.data, ''); });      // two invented years for "My spending"
             },
             startDemo() {
                 if (this.unsavedCount) { this.showToast('Save or discard your changes first, then open the demo.', 'info'); return; }
@@ -233,7 +236,17 @@
                 this.loadSettings();
                 this.rev++;
                 this.refreshView(); this.refreshEvents();
+                this.spendYears = SP.listYears(db).length; Spending.reload();
             },
+            /* ============================== My spending (spending.js) ==============================
+             * Yearly bank and card data in its own tables (spend_*). persist() rewrites only the tables of this file, so it never touches them. */
+            spendCtx() {
+                return {
+                    db: () => db, privacy: () => this.privacy, nm: v => this.nm(v), today: () => C.todayISO(), toast: (m, t) => this.showToast(m, t || 'success'),
+                    save: () => { try { C.writeSetting(db, 'exportPending', '1'); this.settings.exportPending = true; } catch (e) { return false; } this.spendYears = SP.listYears(db).length; return this.writeStore(true); }
+                };
+            },
+            openSpending() { const e = document.getElementById('spendRoot'); if (e && db) Spending.mount(e, this.spendCtx()); },
 
             /* ============================== persistence ============================== */
             persist(opts = {}) {
@@ -365,6 +378,7 @@
                 el.setAttribute('data-theme', t); el.style.colorScheme = t;
                 store.set(LS_THEME, this.settings.theme);
                 if (this.tab === 'dashboard' && !this.loading) { this.destroyCharts(); this.$nextTick(() => this.drawCharts()); }   // chart text/grid colours follow the theme
+                if (!this.loading) Spending.reload();
             },
             // Manual "Save DB": validates drafts, saves, then (explicitly requested) applies sort/filter again.
             saveAll() {
@@ -1324,7 +1338,7 @@
                 document.addEventListener('visibilitychange', () => { if (!document.hidden) this.cloudSync(); });      // back in front: another device may have saved
                 setInterval(() => { if (!document.hidden) this.cloudSync(); }, 30 * 60 * 1000);                     // left open: check again every 30 minutes
             },
-            get hasData() { return this.commitments.length + this.expenseLogs.length + this.events.length > 0; },
+            get hasData() { return this.commitments.length + this.expenseLogs.length + this.events.length + this.spendYears > 0; },
             // The demo never touches the cloud: sample data must not be uploaded over (or mixed with) a real backup.
             cloudBlocked() { if (!this.demo) return false; this.showToast('This is the demo. Exit the demo to use cloud backup.', 'info'); return true; },
             /* On open (and when the app comes back to the front): sign in if needed, then keep this device and OneDrive in step. */
@@ -1358,7 +1372,38 @@
                     else if (act === 'none') inSync = true;
                 } catch (e) { c.hint = 'OneDrive check failed: ' + (e.message || e); }
                 finally { this._syncBusy = false; }
-                if (inSync) await this.claudeInbox();          // only when this device and OneDrive are in step
+                if (inSync) { await this.claudeInbox(); await this.spendInbox(); }          // only when this device and OneDrive are in step
+            },
+            /* ----- yearly spending files from the OneDrive app folder (format: SPENDING.md) -----
+             * claude_spending.json says which claude_spending_<year>.json to load. The same care as the changes inbox: only when
+             * nothing is being edited, a safety copy first, every id once, checked by the same rules as "Load file". */
+            async spendInbox() {
+                const B = window.CloudBackup; if (!B || !B.readAppFile || !B.isConnected('ms') || this._inboxBusy || !this.claudeIdle()) return;
+                this._inboxBusy = true; const res = [];
+                try {
+                    const text = await B.readAppFile('ms', SP.INBOX.file), p = SP.parseLoads(text); if (p.missing) return;
+                    const report = async (list, fileError) => { try { await B.writeAppFile('ms', SP.INBOX.resultFile, JSON.stringify({ app: 'Tracker', appVersion: this.appVersion, at: new Date().toISOString(), file: SP.INBOX.file, fileError: fileError || '', thisRun: list }, null, 1)); } catch (e) { console.warn('Could not write the spending result file:', e); } };
+                    if (p.error) { if (this._spendErr !== text) { this._spendErr = text; await report([], p.error); } return; }
+                    let ids = []; try { ids = JSON.parse(C.readSettings(db).spendInbox || '{}').ids || []; } catch (e) { }
+                    const mark = list => C.writeSetting(db, 'spendInbox', JSON.stringify({ ids: list.slice(-100) })), tried = this._spendTried || (this._spendTried = new Set());
+                    const todo = p.loads.filter(l => !ids.includes(l.id) && !tried.has(l.id)); if (!todo.length) return;
+                    let safe = false;
+                    for (const l of todo) {
+                        const body = await B.readAppFile('ms', l.file); if (body === null) continue;          // the file is not there yet: look again next time
+                        const f = SP.parseFile(body), bad = f.errors.length ? f.errors.join(' ') : f.data.year !== l.year ? `the file is for ${f.data.year}, not ${l.year}` : '';
+                        if (bad) { tried.add(l.id); res.push({ id: l.id, year: l.year, status: 'rejected', reason: bad }); continue; }
+                        if (!safe) { await B.keepCopy('ms', db.export(), 'claude'); safe = true; }          // if this fails, nothing is loaded
+                        if (!this.claudeIdle()) return;
+                        mark(ids.concat(l.id));
+                        if (Spending.store(this.spendCtx(), f.data)) { ids.push(l.id); res.push({ id: l.id, year: l.year, status: 'loaded', lines: f.data.lines.length }); }
+                        else { mark(ids); this.writeStore(); tried.add(l.id); res.push({ id: l.id, year: l.year, status: 'rejected', reason: 'the browser storage is full' }); }
+                    }
+                    if (!res.length) return;
+                    Spending.reload(); await report(res, '');
+                    const items = res.map(x => ({ id: x.id, ok: x.status === 'loaded', text: x.status === 'loaded' ? `My spending ${x.year}: ${x.lines} lines loaded` : `My spending ${x.year} was not loaded - ${x.reason}` }));
+                    this.claude = { show: true, items: (this.claude.show ? this.claude.items : []).concat(items) };
+                } catch (e) { console.warn('Yearly spending file:', e); }
+                finally { this._inboxBusy = false; }
             },
             /* ----- Claude changes inbox (format: CLAUDE_CHANGES.md) -----
              * OneDrive file claude_changes.json -> checked and applied here with the app's own rules -> saved and backed up
@@ -1425,9 +1470,11 @@
                 const SQL = await getSQL(), copy = new SQL.Database(bytes);
                 try {
                     const tables = {};
-                    for (const t of C.listTables(copy).sort()) tables[t] = C.rowsOf(copy, `SELECT * FROM "${t.replace(/"/g, '""')}"`);
+                    // Yearly spending has thousands of lines: this copy only says which years are there (all of it is in the .db file).
+                    const mine = t => t.startsWith('spend_');
+                    for (const t of C.listTables(copy).sort()) if (!mine(t)) tables[t] = C.rowsOf(copy, `SELECT * FROM "${t.replace(/"/g, '""')}"`);
                     const out = { app: 'Tracker', appVersion: this.appVersion, schemaVersion: C.getVersion(copy), exportedAt: new Date().toISOString(),
-                        note: 'Read-only copy of gowtham_tracker_latest.db. The app never reads this file; make changes in the app.', tables };
+                        note: 'Read-only copy of gowtham_tracker_latest.db. The app never reads this file; make changes in the app.', tables, spendingYears: SP.listYears(copy).map(y => ({ year: y.year, loadedAt: y.loadedAt })) };
                     return JSON.stringify(out, (k, v) => v instanceof Uint8Array ? { base64: toB64(v) } : v, 1);
                 } finally { copy.close(); }
             },
@@ -1483,7 +1530,7 @@
             },
             fmtWhen(iso) { if (!iso) return 'never'; const d = new Date(iso); return isNaN(d) ? 'never' : d.toLocaleString(); },
             clearAllData() {
-                if (!confirm('Delete ALL commitments, expense logs and events? This cannot be undone.\n\nTip: use "Export DB" first if you want a backup.')) return;
+                if (!confirm('Delete ALL commitments, expense logs and events? This cannot be undone.\n\nThe years in "My spending" are kept (remove them on that page).\n\nTip: use "Export DB" first if you want a backup.')) return;
                 this.commitments = []; this.expenseLogs = []; this.events = []; this.skips = []; this.selectedRowIds = []; this.rev++; clearTimeout(this._saveTimer);
                 try { C.writeSetting(db, 'dbName', ''); this.settings.dbName = ''; } catch (e) { }
                 if (this.persist({ toast: false })) { this.refreshView(); this.refreshEvents(); this.runLogQuery(); this.showToast('All data cleared.'); }

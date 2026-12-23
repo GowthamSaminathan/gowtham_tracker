@@ -5,7 +5,7 @@ A private tracker for recurring payments, everyday expenses, events and tasks. I
 - **Use it:** <https://tracker.gowthams.com>
 - **Try it with sample data:** <https://tracker.gowthams.com/?demo=1>
 
-Current version: 8.2.0
+Current version: 8.3.0
 
 ## What it does
 
@@ -15,6 +15,7 @@ Current version: 8.2.0
 | Pay Commitments | Your recurring payments: rent, loans, bills, subscriptions, insurance. Every N months or every N years (monthly, every 3 months, yearly, every 2 or 5 years…), or one-time. |
 | Expense Log | Everything actually spent. A payment for a commitment is a log row linked to that due date. |
 | Events, Tasks & Notes | Days to remember (birthdays, renewals), things to tick off (a daily lesson, a weekly call) and free-text notes without a date. Events and tasks can repeat every N days, weeks, months or years, with an optional end date. |
+| Spending | One full year of bank and card statements: where the money went, balances month by month, repeating payments, and a plan for the next year. Pick the year at the top. |
 | Settings | Auto-save, theme, privacy mask, demo, export/import, cloud backup. |
 
 Amounts in different currencies are never added together; every total is shown per currency.
@@ -89,6 +90,21 @@ Status is worked out from the due dates and the linked payments; it is never sto
 
 Columns can be in any order and extra columns are ignored. A spreadsheet set to month-first dates would turn 5 March into 3 May, so check dates where the day is 12 or lower.
 
+## My spending (one year of statements)
+
+The **Spending** tab shows a full year from your bank and card statements. Each year is one file (`claude_spending_<year>.json`) that an AI chat makes from the statements.
+
+1. Open **Spending → AI prompt**, choose the year and press **Copy prompt**.
+2. Paste it in a new AI chat together with the statements, and answer its questions.
+3. Press **Load file** and choose the file you got. **Balances → Checks** shows if everything matches.
+
+- **Years.** The year list at the top switches between the loaded years. With two or more years there is a **Years** tab that puts them side by side. Loading a year again replaces it; your own changes for that year stay.
+- **It goes on from December.** A year starts with the bank balances of 1 January, which is the money left from December. If the year before is loaded, the app checks that every account starts with the amount that was left.
+- **Your changes.** Press a category in *All lines* to change it, for one line or for all lines of that shop. Plan numbers and answers are saved too.
+- **The prompt grows with you.** It is made on your device from the loaded years: your rules, shops, categories, corrections and last balances. None of that is in this repository. It holds private information, so give it only to a chat you trust.
+
+It does not change the Pay, Expense Log or Events data. The file format is in [SPENDING.md](SPENDING.md).
+
 ## Exports
 
 | Where | What you get |
@@ -96,6 +112,7 @@ Columns can be in any order and extra columns are ignored. A spreadsheet set to 
 | Header, *Export DB* | The whole database as a `.db` file |
 | Header or Settings, *CSV* | Everything in one CSV |
 | Pay, Expense Log and Events tabs, *Export* | The rows that tab is showing, with its search, filters and sort applied. The Expense Log export includes every matching row, not only the page on screen |
+| Spending, *Export* | The chosen year as a file, with your changes. It can be loaded again on any device |
 | Dashboard, CSV button on the due-dates card | Totals of the window per currency, the due dates as filtered on screen, and the reminders |
 
 Exports always contain the real values, also while the privacy mask is on. The Events export has the same columns as the import, so it can be edited and imported elsewhere; done marks are not carried over.
@@ -129,7 +146,7 @@ Backup is optional. It sends the saved database from your device straight to **y
 | Loads the newer copy when the app opens | Yes | No, use Restore |
 | Sign-in lasts | About a day | About an hour |
 
-What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day for the last 14 days, and up to five "kept" copies of each kind (made when one side replaced the other, or before changes from Claude). OneDrive also gets `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data (all tables), written after each successful backup. The app never reads it back; restore and sync use the .db files only. (The file names in the drive are unchanged from earlier versions so existing backups keep working.)
+What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day for the last 14 days, and up to five "kept" copies of each kind (made when one side replaced the other, or before changes from Claude). OneDrive also gets `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data (all tables except the lines of My spending, which would make it very big), written after each successful backup. The app never reads it back; restore and sync use the .db files only. (The file names in the drive are unchanged from earlier versions so existing backups keep working.)
 
 **How sync decides (OneDrive).** When the app opens or comes back to the front it compares this device with the drive:
 
@@ -138,6 +155,8 @@ What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day f
 - Both changed, or this device has data and has never synced: the app asks which copy to keep. The copy that loses is saved to the drive first as a "kept" copy, so it can still be restored.
 
 **Changes from Claude (OneDrive).** If the app folder has a `claude_changes.json` file, the app applies the changes in it (events, tasks, notes and pay records) with its own rules once the device is in step with the drive and nothing is being edited, after saving a safety copy. Each change is applied once, an edit made in the app wins, and nothing is deleted. See [CLAUDE_CHANGES.md](CLAUDE_CHANGES.md) for the file format and how to undo.
+
+**Yearly spending files (OneDrive).** In the same way the app loads a yearly file named in `claude_spending.json`, once, after a safety copy. See [SPENDING.md](SPENDING.md).
 
 A device never replaces a drive copy it has not seen. The header shows the state: *Backed up 9:41 · auto*, *Backup pending*, *Choose a copy*, *Sign in to sync* or *Backup failed*.
 
@@ -186,12 +205,13 @@ Schema version 8 (`PRAGMA user_version = 8`). A version 6 or 7 file gets the new
 | `events` | title, kind (`Event`, `Task` or `Note`), first date (empty for a note), `repeatUnit` (`None`, `Day`, `Week`, `Month`, `Year`), `repeatEvery`, `endDate` (last day of a repeating series, empty for no end), `doneDate` (the date that was ticked off), notes, `priority` (0 normal, 1 yellow, 2 red) |
 | `skips` | commitment and due date marked *not required* |
 | `settings` | auto-save, theme, last imported and exported file names |
+| `spend_years`, `spend_tx`, `spend_names`, `spend_docs`, `spend_edits` | My spending: the years, their lines, words used on many lines, the lists of the yearly file, and your own changes. Made when the first year is loaded; no other table refers to them, so the schema version stays 8 |
 
 A payment is an `expense_logs` row with a `commitmentId` and a `commitmentDate`. That pair identifies the exact due date it settles.
 
 Validation rules: amounts are numbers above 0 rounded to two decimals; due day is 1–31 and is clamped to shorter months; a one-time commitment needs a due date; a linked payment must point at a real due date of its commitment; repeat intervals are 1–120.
 
-The database is small by design: a few hundred bytes per row, so many years of use stay far below the browser's storage limit.
+The database is small by design: a few hundred bytes per row, so many years of use stay far below the browser's storage limit. A year of My spending is bigger: about 0.6 MB for 3,000 lines. The browser gives about 5 MB, enough for about five such years; if there is no room, nothing is changed and the app says so. Export and remove an old year then.
 
 ## Project layout
 
@@ -202,6 +222,9 @@ The database is small by design: a few hundred bytes per row, so many years of u
 | `assets/js/app.js` | Screen logic (Alpine.js component) |
 | `assets/js/backup.js` | OneDrive and Google Drive backup |
 | `assets/js/demo.js` | Sample data for the demo |
+| `assets/js/spending-core.js`, `spending-prompt.js` | My spending: tables, checks, totals, plan; the AI prompt and the sample year. No screen code |
+| `assets/js/spending.js` | The My spending screen |
+| `SPENDING.md` | Format of the yearly file |
 | `CLAUDE_CHANGES.md`, `tests/` | Format of the Claude changes inbox, and its tests |
 | `backup-config.js` | Optional public client IDs |
 | `oauth.html` | Landing page of the OneDrive sign-in window |
@@ -225,10 +248,11 @@ npm run build
 
 When releasing, change the version in three places so browsers and installed apps pick up the new files: `appVersion` in `assets/js/app.js`, `VERSION` in `sw.js`, and the `?v=` tags in `index.html`.
 
-`assets/js/core.js` has no screen code and can be loaded in Node together with the bundled sql.js to test date rules or upgrade a database file outside the browser. `node tests/claude-inbox.test.js` checks the Claude changes inbox.
+`assets/js/core.js` has no screen code and can be loaded in Node together with the bundled sql.js to test date rules or upgrade a database file outside the browser. `node tests/claude-inbox.test.js` checks the Claude changes inbox, `node tests/spending.test.js` checks My spending.
 
 ## Recent changes
 
+- **8.3.0** My spending: a new tab for one full year of bank and card statements, with a year list, search and filters, balances that go on from December, a plan for the next year, and a ready AI prompt for the next yearly file. Own tables; nothing else in the database changes.
 - **8.2.0** Changes from Claude can now also add a payment, change its amount, due date or notes, mark a due date paid (same Expense Log row as "Mark paid") or not required. Pay changes need `"format": 2`, which older apps refuse without using up the changes. Still nothing is deleted. See CLAUDE_CHANGES.md.
 - **8.1.0** Changes from Claude: the app applies `claude_changes.json` from the OneDrive app folder with its own rules (add, change, tick or re-open events, tasks and notes; never delete), after a safety copy, once per change, and shows what changed. The app also checks OneDrive every 30 minutes while it stays open. "Kept" copies are now limited to five of each kind. See CLAUDE_CHANGES.md.
 - **8.0.1** OneDrive backup also writes `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data, so tools that cannot open a .db file can read it. The .db backup, restore and sync work exactly as before.

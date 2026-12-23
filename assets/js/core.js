@@ -569,6 +569,7 @@
         dbName: { def: '', ok: fileName },                                              // file this data was last imported from
         lastExport: { def: '', ok: fileName },                                          // file name of the last Export DB
         exportPending: { def: '0', ok: v => v === '0' || v === '1' },                   // 1 = data changed since the last export / import
+        spendInbox: { def: '', ok: v => v === '' || (v.length <= 20000 && isJSONObject(v)) },         // which yearly spending files were already loaded (see SPENDING.md)
         claudeInbox: { def: '', ok: v => v === '' || (v.length <= 200000 && isJSONObject(v)) }       // which Claude changes were already handled (see CLAUDE_CHANGES.md)
     };
     function isJSONObject(v) { try { const o = JSON.parse(v); return !!o && typeof o === 'object' && !Array.isArray(o); } catch (e) { return false; } }
