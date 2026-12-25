@@ -111,7 +111,7 @@
             lPage: 0, lPageSize: 25, lStale: false,
             ef: BLANK_EF(), showEvFilters: false, evImport: { show: false, name: '', rows: [], skipped: [], dupes: 0 },
             dash: { mode: 'this', fromM: m0, fromY: y0, toM: m0, toY: y0, year: y0 }, dueRange: 'window', dueRanges: DUE_RANGES, dueF: BLANK_DUEF(), dueSel: [], showDueFilters: false, bdMode: 'auto', bdGroup: 'category',
-            settings: { autoSave: false, theme: 'system', dbName: '', lastExport: '', exportPending: false }, sysDark: true, appVersion: '8.3.0',
+            settings: { autoSave: false, theme: 'system', dbName: '', lastExport: '', exportPending: false }, sysDark: true, appVersion: '8.4.0',
             modal: { show: false, kind: 'c', isNew: false, item: null, orig: null },
             toast: { show: false, message: '', type: 'success' },
             dueFilter: 'All', colors: COLOR, lSel: [], note: { show: false, title: '', text: '', draft: '', k: '', row: null },
@@ -140,7 +140,8 @@
                 this.cloudInit();
                 const lt = store.get(LS_THEME); if (C.SETTINGS.theme.ok(String(lt))) this.settings.theme = lt;     // until the DB is open
                 this.applyTheme();
-                document.addEventListener('visibilitychange', () => { if (!document.hidden) { this.clock = Date.now(); this.rev++; } });
+                document.addEventListener('visibilitychange', () => { if (document.hidden) this.flush(); else { this.clock = Date.now(); this.rev++; } });      // hidden: a phone may close the app now, so save typed edits (auto-save on)
+                window.addEventListener('storage', e => { if (e.key === LS_KEY && e.newValue) this.otherTabSaved(); });
                 let day = C.todayISO(); setInterval(() => { const d = C.todayISO(); if (d !== day) { day = d; this.clock = Date.now(); this.rev++; this.refreshEvents(); } }, 30000);      // a new day while the app stays open
                 window.addEventListener('beforeunload', e => {
                     if (this.demo) return;
@@ -173,20 +174,22 @@
                     const SQL = await getSQL();
                     this.demo = this.wantDemo();
                     const raw = this.demo ? null : store.get(LS_KEY);
-                    let opened = false;
+                    let opened = false, upgraded = false;
                     if (raw) {
-                        try { db = new SQL.Database(fromB64(raw)); C.ensureSchema(db); opened = true; }
+                        try { db = new SQL.Database(fromB64(raw)); upgraded = !!C.ensureSchema(db).upgradedFrom; opened = true; }
                         catch (e) {
-                            console.error('Saved database rejected:', e);
-                            store.set(LS_REJECTED, raw);                       // kept, never deleted
+                            console.error('Saved database rejected:', e); db = null;
+                            if (e.code === 'NEWER_SCHEMA') throw e;            // only this page is old: leave the data alone and ask for a reload
+                            // kept, never deleted. Without room for that copy nothing may be overwritten.
+                            if (!store.set(LS_REJECTED, raw)) throw new Error('The data saved in this browser could not be opened, and there is no room to set it aside. Nothing was changed.');
+                            if (window.CloudBackup) window.CloudBackup.forgetSync('ms');      // this device is empty now: load the OneDrive copy again instead of treating it as in step
                             this.showToast(e.code === 'OLD_SCHEMA' ? 'The data saved in this browser is in an older format, so it was set aside (not deleted). Sign in to OneDrive or import a current .db file to continue.' : 'Saved data could not be opened. A backup copy was kept and a fresh database was started.', 'error');
-                            db = null;
                         }
                     }
                     if (!opened) { db = new SQL.Database(); C.ensureSchema(db); }   // first run: completely empty
                     if (this.demo) this.seedDemo();
                     this.loadDataFromDB();
-                    this.persist({ toast: false, mark: false });          // normalises the stored copy; not a user change
+                    if (!opened || upgraded) this.persist({ toast: false, mark: false });          // not a user change
                     this.runLogQuery();
                 } catch (e) { console.error(e); this.loadError = e.message || 'Failed to start the database.'; }
                 finally { this.loading = false; }
@@ -291,6 +294,19 @@
                 this.cloudSchedule(!!now);
                 return true;
             },
+            // Something is open or typed that is not saved yet, so the data under it must not be replaced.
+            get editing() { return this.editorOpen || !!this.draftCount || this.saveState === 'dirty'; },
+            get editorOpen() { return this.modal.show || this.note.show || this.evImport.show; },
+            // Another tab of this browser saved: show its data here, or this tab would write its older copy back later.
+            otherTabSaved() {
+                if (this.demo || !db || !SQLMod) return;
+                if (this.editing) { this.showToast('This tracker was changed in another tab. Reload this tab before you save here, or the other change is lost.', 'error'); return; }
+                const prev = db;
+                try {
+                    const next = new SQLMod.Database(fromB64(store.get(LS_KEY))); C.ensureSchema(next);
+                    db = next; this.loadDataFromDB(); this.saveState = 'saved'; this.runLogQuery(); prev.close();
+                } catch (e) { db = prev; console.error('Could not read the change of the other tab:', e); }
+            },
             touch() { this.saveState = 'dirty'; clearTimeout(this._saveTimer); if (this.settings.autoSave) this._saveTimer = setTimeout(() => this.persist({ toast: false }), 800); },
             flush() { if (this.settings.autoSave && this.saveState === 'dirty') this.persist({ toast: false }); },
             // The Expense Log is filtered by SQL. While table edits are unsaved, query a throw-away copy of the in-memory rows
@@ -341,14 +357,15 @@
                 if (this.cloud.busy) return { text: 'Backing up…', cls: 'text-sky-300', icon: 'fa-cloud-arrow-up', title: 'Uploading to ' + this.cloudName };
                 if (bad) return { text: 'Backup failed', cls: 'text-red-300', icon: 'fa-triangle-exclamation', title: bad.label + ': ' + bad.last.error + '\nTap to open the cloud backup settings.' };
                 if (this.cloud.conflict) return { text: 'Choose a copy', cls: 'text-amber-300', icon: 'fa-triangle-exclamation', title: 'OneDrive and this device both changed. Choose which copy to keep in the bar below. Nothing is uploaded until then.' };
+                if (this.cloud.offline) return { text: 'Offline', cls: 'text-slate-400', icon: 'fa-cloud', title: 'No connection to OneDrive. Your changes are saved on this device and are backed up when you are online again.' };
                 if (this.cloud.needSignin) return { text: 'Sign in to sync', cls: 'text-amber-300', icon: 'fa-cloud', title: 'The cloud sign-in expired on this device.' };
                 if (this.cloud.pending || this.saveState === 'dirty') return { text: this.cloud.auto ? 'Backup pending' : 'Not backed up', cls: 'text-amber-300', icon: 'fa-cloud', title: this.cloud.auto ? 'Changes will upload in a few seconds.' : 'Auto backup is off. Use Save or Back up now.' };
-                return { text: 'Backed up' + (t ? ' ' + t : '') + ' · ' + mode, cls: 'text-emerald-400', icon: 'fa-cloud-arrow-up', title: this.cloudName + ': last backup ' + this.fmtWhen(at) + '\nAuto backup is ' + (this.cloud.auto ? 'on' : 'off') };
+                return { text: 'Backed up' + (t ? ' ' + t : '') + ' · ' + mode, cls: 'text-emerald-400', icon: 'fa-cloud-arrow-up', title: on.map(p => p.label + (p.account && p.account.name ? ' (' + p.account.name + ')' : '')).join(' + ') + ': last backup ' + this.fmtWhen(at) + '\nAuto backup is ' + (this.cloud.auto ? 'on' : 'off') };
             },
             get dbLabel() { return this.demo ? 'Demo data' : this.cloudOn.length ? this.cloudName + ' · synced copy' : (this.settings.dbName || this.settings.lastExport || 'New database (not imported)'); },
             get dbTitle() {
                 const s = this.settings;
-                if (this.cloudOn.length) return ['Using the ' + this.cloudName + ' copy: Apps folder > gowtham_tracker_latest.db', 'Also kept: one dated copy per day (last 14)', s.dbName && s.dbName !== 'gowtham_tracker_latest.db' ? 'Last restored from: ' + s.dbName : ''].filter(Boolean).join('\n');
+                if (this.cloudOn.length) return ['Using the ' + this.cloudName + ' copy' + this.cloudOn.map(p => p.account ? '\n' + p.label + ': ' + [p.account.name, p.account.folder].filter(Boolean).join(' · ') : '').join(''), 'Also kept: one dated copy per day (last 14)', s.dbName && s.dbName !== 'gowtham_tracker_latest.db' ? 'Last restored from: ' + s.dbName : ''].filter(Boolean).join('\n');
                 return [s.dbName ? 'Imported from: ' + s.dbName : 'Not imported from a file', s.lastExport ? 'Last export: ' + s.lastExport : 'Never exported',
                     s.exportPending ? 'Saved data has changed since the last export / import' : 'Matches the last export / import'].join('\n');
             },
@@ -1169,10 +1186,11 @@
                     (f.cid === 'All' || Number(o.id) === Number(f.cid)) && (!f.curs.length || f.curs.includes(o.currency)) && (typeof min !== 'number' || o.amount >= min) && (typeof max !== 'number' || o.amount <= max);
             },
             statusIs(o, k) { const st = this.dueState(o); return k === 'All' || st === k || (k === 'Unpaid' && (st === 'Overdue' || st === 'Pending')); },
-            get dueMatched() { return this.dueBase.filter(o => this.dueMatch(o)); },
-            get dueCounts() { const m = {}; DUE_STATUS.forEach(k => { m[k] = this.dueMatched.filter(o => this.statusIs(o, k)).length; }); return m; },
+            get dueSig() { return JSON.stringify([this.dash, this.dueRange, this.dueF]); },
+            get dueMatched() { return this.memo('dm', this.dueSig, () => this.dueBase.filter(o => this.dueMatch(o))); },
+            get dueCounts() { return this.memo('dc', this.dueSig, () => Object.fromEntries(DUE_STATUS.map(k => [k, this.dueMatched.filter(o => this.statusIs(o, k)).length]))); },
             get dueKeys() { return stable('dk', DUE_STATUS.filter(k => (k !== 'Paused' && k !== 'Skipped') || this.dueCounts[k])); },
-            get dueRows() { return this.dueMatched.filter(o => this.statusIs(o, this.dueFilter)); },
+            get dueRows() { return this.memo('dr', this.dueSig + this.dueFilter, () => this.dueMatched.filter(o => this.statusIs(o, this.dueFilter))); },
             get dueAll() { return this.dueBase; },
             get dueOptions() {
                 return this.memo('do', JSON.stringify(this.dash) + this.dueRange + this.dueF.overdue, () => {
@@ -1301,11 +1319,13 @@
                 try {
                     if (this.demo) { this.showToast('This is the demo. Exit the demo first, then import your file.', 'info'); return; }
                     if (!confirm('Importing replaces ALL current data in this browser (your file on disk is not changed). Continue?')) return;
-                    if (await this.importBytes(new Uint8Array(await file.arrayBuffer()), file.name)) this.cloudSchedule(true);      // the imported data is this device's newest state
+                    if (await this.importBytes(new Uint8Array(await file.arrayBuffer()), file.name, { keepInbox: true })) this.cloudSchedule(true);      // the imported data is this device's newest state
                 } finally { input.value = ''; }
             },
             // Shared by "Import DB" (a file) and "Restore" (a cloud backup). The caller has already asked for confirmation.
-            async importBytes(u8, name, quiet) {
+            // keepInbox: Claude's changes that were already handled here stay handled, so going back to an older copy does not apply them again.
+            // Resolves to true only when the new data is also saved in this browser; else everything stays as it was.
+            async importBytes(u8, name, { quiet = false, keepInbox = false } = {}) {
                 try {
                     const SQL = await getSQL();
                     const candidate = new SQL.Database(u8), prev = db;
@@ -1315,26 +1335,30 @@
                         if (!names.some(n => ['commitments', 'expense_logs', 'events'].includes(n))) throw new Error('this file is not a tracker database');
                         C.ensureSchema(candidate);                               // older / newer / damaged files are rejected here
                         const fname = String(name || 'imported.db').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 255);
-                        C.inTx(candidate, () => { C.writeSetting(candidate, 'dbName', fname); C.writeSetting(candidate, 'exportPending', '0'); });
+                        C.inTx(candidate, () => { C.writeSetting(candidate, 'dbName', fname); C.writeSetting(candidate, 'exportPending', '0'); if (keepInbox && prev) C.mergeInboxLog(candidate, C.readInboxLog(prev)); });
                         db = candidate; clearTimeout(this._saveTimer); this.closeModal(); this.note.show = false; this.evImport.show = false;
-                        this.loadDataFromDB(); this.persist({ toast: false, mark: false }); this.runLogQuery();
+                        this.loadDataFromDB();
+                        if (!this.persist({ toast: false, mark: false })) throw new Error('there is no room for it in this browser. Your data was not changed');
+                        this.runLogQuery();
                         if (prev) prev.close();
                         if (!quiet) this.showToast('Imported: ' + fname);
                         return true;
                     } catch (err) {
-                        db = prev; try { candidate.close(); } catch (_) { } try { if (db) this.loadDataFromDB(); } catch (_) { }
+                        db = prev; try { candidate.close(); } catch (_) { } try { if (db) { this.loadDataFromDB(); this.saveState = 'saved'; this.runLogQuery(); } } catch (_) { }
                         throw err;
                     }
                 } catch (err) { console.debug('Import rejected:', err.message); this.showToast('Import failed: ' + (err.message || 'invalid file'), 'error'); return false; }
             },
 
             /* ============================== private cloud backup (Google Drive / OneDrive) ============================== */
-            cloud: { pending: false, promptLogin: false, needSignin: false, conflict: null, hint: '', providers: [], auto: true, busy: false, error: '', ids: { google: '', ms: '' }, redirect: '', restore: { open: false, provider: '', files: [], loading: false } },
+            cloud: { pending: false, promptLogin: false, needSignin: false, offline: false, conflict: null, hint: '', providers: [], auto: true, busy: false, error: '', ids: { google: '', ms: '' }, redirect: '', restore: { open: false, provider: '', files: [], loading: false } },
             cloudInit() {
                 const B = window.CloudBackup; if (!B) return;
                 const sync = () => { const st = B.status(); this.cloud.providers = st.providers; this.cloud.auto = st.auto; this.cloud.busy = st.busy; this.cloud.pending = st.pending; this.cloud.error = st.error; if (st.conflict) this.cloud.conflict = st.conflict; };
                 B.onChange(sync); { const c = B.config(); this.cloud.ids = { google: c.googleClientId, ms: c.msClientId }; } this.cloud.redirect = B.redirectUri(); sync();
-                if (B.setJsonMaker) B.setJsonMaker(bytes => this.cloudJson(bytes));      // OneDrive also gets a read-only JSON copy
+                B.setJsonMaker(bytes => this.cloudJson(bytes));      // OneDrive also gets a read-only JSON copy
+                B.setAccountGuard((label, known, now) => confirm(`You signed in to ${label} with another account.\n\nThis device used: ${known.name || 'another account'}\nYou chose now: ${now.name || 'a different account'}\n\nEach account has its own backups. OK = move this device to the new account · Cancel = stay with the first one`));
+                window.addEventListener('online', () => this.cloudSync());      // changes made while offline are uploaded now
                 document.addEventListener('visibilitychange', () => { if (!document.hidden) this.cloudSync(); });      // back in front: another device may have saved
                 setInterval(() => { if (!document.hidden) this.cloudSync(); }, 30 * 60 * 1000);                     // left open: check again every 30 minutes
             },
@@ -1355,24 +1379,45 @@
              *   both changed, or this device has data and has never synced -> ask (never guess)                       */
             async cloudSync(interactive) {
                 const B = window.CloudBackup; if (!B || this.demo || !B.isConnected('ms') || this._syncBusy || !db) return;
-                if (!interactive && (this.modal.show || this.note.show || this.evImport.show)) return;          // something is being edited: check again next time
+                if (!interactive && this.editorOpen) return;          // something is being edited: check again next time
                 this._syncBusy = true; const c = this.cloud; c.hint = ''; let inSync = false;
                 try {
                     const r = await B.checkSync('ms', !!interactive);
-                    c.needSignin = r.action === 'signin';
-                    if (r.action === 'signin' || r.action === 'off') return;
-                    const editing = !!this.draftCount || this.saveState === 'dirty', first = !B.hasSynced('ms');
+                    c.needSignin = r.action === 'signin'; c.offline = r.action === 'offline';
+                    if (['signin', 'offline', 'off'].includes(r.action)) { if (interactive && r.error) this.showToast(r.error, 'error'); return; }
+                    const first = !B.hasSynced('ms');
+                    if (first || !B.account('ms')) await B.learnAccount('ms');
                     let act = r.action;
-                    if (act === 'load' && (editing || (first && this.hasData))) act = 'conflict';      // never replace data silently
-                    if (act === 'conflict' && !this.hasData && !editing) act = 'load';                // an empty device has nothing to lose
-                    if (act === 'conflict') { c.conflict = r.file; return; }
-                    c.conflict = null;
-                    if (act === 'load') { if (await this.importBytes(await B.download('ms', r.file), r.file.name, true)) { B.markSynced('ms', r.file); inSync = true; this.showToast('Loaded the newer copy from OneDrive.', 'info'); } }
-                    else if ((act === 'upload' || act === 'empty') && !editing) { await B.backupNow(() => this.cloudBytes(), { interactive: false, force: true }); inSync = true; }
+                    if (act === 'load' && (this.editing || (first && this.hasData))) act = 'conflict';      // never replace data silently
+                    if (act === 'conflict' && !this.hasData && !this.editing) act = 'load';                // an empty device has nothing to lose
+                    c.conflict = act === 'conflict' ? r.file : null;
+                    if (act === 'load') inSync = await this.cloudLoad(r.file);
+                    else if (act === 'empty') inSync = await this.cloudFirstBackup(first);
+                    else if (act === 'upload' && !this.editing) inSync = this.cloudUploaded(await B.backupNow(() => this.cloudBytes(), { interactive: false }));      // not forced: a copy saved by another device a moment ago is noticed
                     else if (act === 'none') inSync = true;
                 } catch (e) { c.hint = 'OneDrive check failed: ' + (e.message || e); }
                 finally { this._syncBusy = false; }
                 if (inSync) { await this.claudeInbox(); await this.spendInbox(); }          // only when this device and OneDrive are in step
+            },
+            cloudUploaded(r) { return !!r && (r.ms === 'ok' || r.ms === 'unchanged'); },
+            // Loads the newer OneDrive copy - unless something was saved or opened here while it was downloading.
+            async cloudLoad(file) {
+                const B = window.CloudBackup, before = B.changeCount(), bytes = await B.download('ms', file);
+                if (B.changeCount() !== before || this.editing) return false;          // the next check compares again and asks if both sides changed
+                if (!(await this.importBytes(bytes, file.name, { quiet: true }))) return false;
+                B.markSynced('ms', file); this.showToast('Loaded the newer copy from OneDrive.', 'info');
+                return true;
+            },
+            /* The app folder of this account has no backup. That is normal for the very first device, but it is also what you
+             * see after signing in with the wrong account - so a device with data asks before it starts a second set of backups. */
+            async cloudFirstBackup(first) {
+                const B = window.CloudBackup, a = B.account('ms'), who = a && a.name ? ` (${a.name})` : '';
+                if (!this.hasData) { this.cloud.hint = `This OneDrive account${who} has no tracker backup. If you expected your data here, it is in another account: Settings → Switch account.`; return false; }
+                if (this.editing) return false;
+                if (first && !confirm(`This OneDrive account${who} has no tracker backup yet.\n\nIf your phone or another computer already makes backups, they are in ANOTHER account: press Cancel and connect with that one.\n\nOK = start new backups in this account`)) {
+                    B.disconnect('ms'); this.showToast('Not connected, nothing was uploaded. Press Connect and choose the account your other devices use.', 'info'); return false;
+                }
+                return this.cloudUploaded(await B.backupNow(() => this.cloudBytes(), { interactive: false, force: true }));
             },
             /* ----- yearly spending files from the OneDrive app folder (format: SPENDING.md) -----
              * claude_spending.json says which claude_spending_<year>.json to load. The same care as the changes inbox: only when
@@ -1453,7 +1498,7 @@
                         if (!confirm('Replace the data on this device with the OneDrive copy?\n\nThis device\'s current data is first saved to OneDrive as a "kept" copy, so it can still be restored.')) return;
                         const cloudBytes = await B.download('ms', f);
                         if (this.hasData) await B.keepCopy('ms', this.cloudBytes(), 'device');
-                        if (await this.importBytes(cloudBytes, f.name, true)) { B.markSynced('ms', f); this.cloud.conflict = null; this.showToast('This device now shows the OneDrive copy.', 'info'); }
+                        if (await this.importBytes(cloudBytes, f.name, { quiet: true })) { B.markSynced('ms', f); this.cloud.conflict = null; this.showToast('This device now shows the OneDrive copy.', 'info'); }
                     } else {
                         if (!confirm('Replace the OneDrive copy with this device\'s data?\n\nThe current OneDrive copy is first saved as a "kept" copy, so it can still be restored.')) return;
                         this.flush();
@@ -1483,13 +1528,18 @@
             cloudSaveId(p) { window.CloudBackup.setClientId(p, this.cloud.ids[p]); },
             // Connecting only signs in. What happens next depends on what the drive already holds - an existing backup is
             // never replaced without asking.
-            async cloudConnect(p) {
+            async cloudConnect(p, choose) {
                 const B = window.CloudBackup; if (!B || this.cloudBlocked()) return;
                 try {
                     if (this.saveState === 'dirty') this.flush();
-                    await B.connect(p);
+                    await B.connect(p, choose);
                     this.cloud.promptLogin = false;
-                    if (p === 'ms') { this.cloud.needSignin = false; await this.cloudSync(true); if (!this.cloud.conflict && !this.cloud.hint) this.showToast('OneDrive connected.'); return; }
+                    this.cloud.restore.open = false;                      // the list may be of another account
+                    if (p === 'ms') {
+                        this.cloud.needSignin = false; await this.cloudSync(true);
+                        const a = B.account('ms'); if (B.isConnected('ms') && !this.cloud.conflict && !this.cloud.hint) this.showToast('OneDrive connected' + (a && a.name ? ': ' + a.name : '') + '.');
+                        return;
+                    }
                     const has = (await B.list(p)).some(f => f.name === 'gowtham_tracker_latest.db');
                     if (has && !this.hasData) { this.showToast('Connected. Google Drive already has backups - use Restore… to load one.', 'info'); return; }
                     if (has && !confirm('Google Drive already has a backup.\n\nOK = replace it with this device\'s data · Cancel = keep it (use Restore… to load it)')) { this.showToast('Connected. The existing backup was kept.', 'info'); return; }
@@ -1497,7 +1547,7 @@
                     this.showToast('Connected. Backup uploaded.');
                 } catch (e) { this.showToast(e.message || 'Could not connect', 'error'); }
             },
-            cloudDisconnect(p) { if (confirm('Disconnect from this account on this device? Existing backups in your drive are kept.')) { window.CloudBackup.disconnect(p); if (p === 'ms') { this.cloud.conflict = null; this.cloud.needSignin = false; } } },
+            cloudDisconnect(p) { if (confirm('Disconnect from this account on this device? Existing backups in your drive are kept.')) { window.CloudBackup.disconnect(p); this.cloud.restore.open = false; if (p === 'ms') { this.cloud.conflict = null; this.cloud.needSignin = false; } } },
             async cloudBackupNow() {
                 if (this.cloudBlocked()) return;
                 if (this.cloud.conflict) { this.showToast('OneDrive and this device both changed. Choose which copy to keep in the bar at the top first.', 'info'); return; }
@@ -1513,19 +1563,32 @@
             async cloudRestoreOpen(p) {
                 if (this.cloudBlocked()) return;
                 const R = this.cloud.restore; R.open = true; R.provider = p; R.files = []; R.loading = true;
-                try { R.files = await window.CloudBackup.list(p); if (!R.files.length) this.showToast('No backups found in that drive yet.', 'info'); }
-                catch (e) { this.showToast(e.message || 'Could not list backups', 'error'); R.open = false; }
+                try {
+                    R.files = await window.CloudBackup.list(p);
+                    window.CloudBackup.learnAccount(p);                   // shows whose backups these are
+                    if (!R.files.length) this.showToast('No backups found in that drive yet.', 'info');
+                } catch (e) { this.showToast(e.message || 'Could not list backups', 'error'); R.open = false; }
                 R.loading = false;
+            },
+            get restoreFrom() { return this.cloud.providers.find(p => p.key === this.cloud.restore.provider) || {}; },
+            // Plain words for a backup file name.
+            backupLabel(name) {
+                if (name === 'gowtham_tracker_latest.db') return 'Latest copy';
+                const day = /^gowtham_tracker_(\d{4}-\d{2}-\d{2})\.db$/.exec(name); if (day) return 'Daily copy of ' + C.fmtDate(day[1]);
+                const kept = /^gowtham_tracker_kept_([a-z]+)_/.exec(name);
+                return (kept && { claude: 'Before changes from Claude', restore: 'Before a restore', device: 'Device copy that was replaced', cloud: 'OneDrive copy that was replaced' }[kept[1]]) || 'Other copy';
             },
             async cloudRestore(f) {
                 if (this.cloudBlocked()) return;
-                if (!confirm(`Restore "${f.name}"?\n\nThis replaces ALL current data in this browser with that backup.`)) return;
+                if (!confirm(`Restore "${f.name}"?\n\nThis replaces ALL current data in this browser with that backup.` + (this.hasData ? ' The current data is first saved as a "Before a restore" copy.' : ''))) return;
                 try {
-                    const p = this.cloud.restore.provider, u8 = await window.CloudBackup.download(p, f);
-                    if (!(await this.importBytes(u8, f.name, true))) return;
+                    const B = window.CloudBackup, p = this.cloud.restore.provider, u8 = await B.download(p, f);
+                    if (this.hasData) await B.keepCopy(p, this.cloudBytes(), 'restore');          // if this fails, nothing is replaced
+                    if (!(await this.importBytes(u8, f.name, { quiet: true, keepInbox: true }))) return;
                     this.cloud.restore.open = false;
-                    if (f.name === 'gowtham_tracker_latest.db') { window.CloudBackup.markSynced(p, f); if (p === 'ms') this.cloud.conflict = null; }
-                    else this.cloudSchedule(true);          // an older copy was chosen on purpose: it becomes the new latest
+                    if (f.name === 'gowtham_tracker_latest.db') { B.markSynced(p, f); if (p === 'ms') this.cloud.conflict = null; }
+                    if (f.name !== 'gowtham_tracker_latest.db' || (p !== 'ms' && B.isConnected('ms'))) this.cloudSchedule(true);          // chosen on purpose: it becomes the new latest copy
+                    this.showToast('Restored: ' + this.backupLabel(f.name) + '.');
                 } catch (e) { this.showToast(e.message || 'Restore failed', 'error'); }
             },
             fmtWhen(iso) { if (!iso) return 'never'; const d = new Date(iso); return isNaN(d) ? 'never' : d.toLocaleString(); },

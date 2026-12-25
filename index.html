@@ -20,25 +20,25 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%F0%9F%92%B0%3C/text%3E%3C/svg%3E">
     <title>Tracker</title>
     <!-- Everything is local: the app works with no internet connection -->
-    <link rel="stylesheet" href="assets/css/tailwind.css?v=8.3.0">
+    <link rel="stylesheet" href="assets/css/tailwind.css?v=8.4.0">
     <link rel="stylesheet" href="assets/css/fontawesome.min.css">
     <script src="assets/js/sql-wasm.js"></script>
     <script src="assets/js/sql-wasm-binary.js"></script>
     <script src="assets/js/chart.umd.js"></script>
-    <script src="backup-config.js?v=8.3.0"></script>
-    <script src="assets/js/backup.js?v=8.3.0"></script>
-    <script src="assets/js/core.js?v=8.3.0"></script>
-    <script src="assets/js/demo.js?v=8.3.0"></script>
-    <script src="assets/js/spending-core.js?v=8.3.0"></script>
-    <script src="assets/js/spending-prompt.js?v=8.3.0"></script>
-    <script src="assets/js/spending.js?v=8.3.0"></script>
-    <script src="assets/js/app.js?v=8.3.0"></script>
+    <script src="backup-config.js?v=8.4.0"></script>
+    <script src="assets/js/backup.js?v=8.4.0"></script>
+    <script src="assets/js/core.js?v=8.4.0"></script>
+    <script src="assets/js/demo.js?v=8.4.0"></script>
+    <script src="assets/js/spending-core.js?v=8.4.0"></script>
+    <script src="assets/js/spending-prompt.js?v=8.4.0"></script>
+    <script src="assets/js/spending.js?v=8.4.0"></script>
+    <script src="assets/js/app.js?v=8.4.0"></script>
     <!-- Version tags (?v=) above make browsers fetch fresh scripts after each release. Bump them together with appVersion.
          Safety net: if an old cached script still slipped through, reload once instead of showing a broken page. -->
-    <script>(function () { if (window.Core && window.Core.moneyBreakdown && window.Core.parseInbox && window.combo && window.Spending && window.SpendCore.prompt) return;
+    <script>(function () { if (window.Core && window.Core.moneyBreakdown && window.Core.mergeInboxLog && window.CloudBackup && window.CloudBackup.learnAccount && window.combo && window.Spending && window.SpendCore.prompt) return;
         try { if (sessionStorage.getItem('tracker_stale_reload')) return; sessionStorage.setItem('tracker_stale_reload', '1'); } catch (e) { return; }
         location.reload(); })();</script>
-    <script src="assets/js/alpine.min.js?v=8.3.0" defer></script>
+    <script src="assets/js/alpine.min.js?v=8.4.0" defer></script>
     <script>/* installable + works offline: the service worker keeps the app files; your data never leaves the device except to YOUR drive */
         if ('serviceWorker' in navigator && location.protocol !== 'file:') addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); });</script>
     <style>
@@ -832,6 +832,7 @@
                                 <span class="badge ml-1" :class="p.connected ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700 text-slate-300'" x-text="p.connected ? 'Connected' : 'Not connected'"></span></p>
                             <p class="text-[11px]" :class="p.last.error ? 'text-red-300' : 'text-slate-400'" x-show="p.connected" x-text="p.last.error ? 'Last problem: ' + p.last.error : 'Last backup: ' + fmtWhen(p.last.at)"></p>
                         </div>
+                        <p x-show="p.connected && p.account" class="text-[11px] text-slate-300 break-all" data-account>Account: <b x-text="p.account && (p.account.name || 'unknown')"></b><span x-show="p.account && p.account.folder" class="text-slate-400" x-text="p.account ? ' · folder ' + p.account.folder : ''"></span></p>
                         <div x-show="!p.connected" class="space-y-1">
                             <label class="lbl" :for="'cid-' + p.key" x-text="p.key === 'google' ? 'Google OAuth client ID (public, not a secret)' : 'Microsoft application (client) ID (public, not a secret)'"></label>
                             <input :id="'cid-' + p.key" type="text" class="inp" x-model.trim="cloud.ids[p.key]" @change="cloudSaveId(p.key)" autocomplete="off" spellcheck="false" placeholder="Paste once - see README.md">
@@ -842,17 +843,20 @@
                                 <button @click="cloudBackupNow()" :disabled="cloud.busy" class="btn btn-em"><i class="fa-solid fa-cloud-arrow-up"></i> <span x-text="cloud.busy ? 'Working…' : 'Back up now'"></span></button>
                                 <button @click="cloudRestoreOpen(p.key)" class="btn btn-ghost"><i class="fa-solid fa-clock-rotate-left"></i> Restore…</button>
                                 <button @click="cloudConnect(p.key)" class="btn btn-ghost" title="Sign in again if the connection expired"><i class="fa-solid fa-rotate"></i> Reconnect</button>
+                                <button @click="cloudConnect(p.key, true)" class="btn btn-ghost" title="Use another account on this device"><i class="fa-solid fa-users"></i> Switch account</button>
                                 <button @click="cloudDisconnect(p.key)" class="btn btn-red sm:ml-auto"><i class="fa-solid fa-link-slash"></i> Disconnect</button></span></template>
                         </div>
                     </div>
                 </template>
                 <p x-show="cloud.error" class="text-xs text-amber-300" x-text="cloud.error"></p>
                 <p class="text-[11px] text-slate-500">Sign-ins last about an hour (Google) to a day (OneDrive). If the app was closed for longer, open it and tap Reconnect once; backups resume. Only saved data is backed up. OneDrive redirect address to register: <code class="break-all" x-text="cloud.redirect"></code></p>
+                <p class="text-[11px] text-slate-500">Every device must use the <b>same account</b> to share backups. Another account has its own, separate backups. In OneDrive, do not move or delete the folder shown above.</p>
                 <div x-show="cloud.restore.open" style="display:none" class="panel p-3 space-y-2" role="region" aria-label="Choose a backup to restore">
                     <div class="flex items-center justify-between"><p class="text-sm font-semibold text-white">Restore from <span x-text="cloud.restore.provider === 'google' ? 'Google Drive' : 'OneDrive'"></span></p><button @click="cloud.restore.open = false" class="text-slate-400 hover:text-white p-1" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
                     <p x-show="cloud.restore.loading" class="text-xs text-slate-400">Loading…</p>
+                    <p x-show="!cloud.restore.loading" class="text-[11px] text-slate-400 break-words" data-restore-info><span x-text="cloud.restore.files.length + ' backup(s)' + (restoreFrom.account && restoreFrom.account.name ? ' in ' + restoreFrom.account.name : '')"></span>. Is a backup missing? It may be in another account: use <b>Switch account</b> above.</p>
                     <template x-for="f in cloud.restore.files" :key="f.id">
-                        <div class="flex items-center justify-between gap-2 text-xs"><span class="min-w-0 break-all text-slate-200"><span x-text="f.name"></span> <span class="text-slate-500" x-text="'· ' + fmtWhen(f.modified)"></span></span>
+                        <div class="flex items-center justify-between gap-2 text-xs"><span class="min-w-0 break-words text-slate-200"><span class="font-semibold" x-text="backupLabel(f.name)"></span> <span class="text-slate-400" x-text="'· ' + fmtWhen(f.modified)"></span><span class="block text-[11px] text-slate-500 break-all" x-text="f.name"></span></span>
                             <button @click="cloudRestore(f)" class="btn btn-ghost shrink-0">Restore</button></div>
                     </template>
                 </div>

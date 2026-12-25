@@ -97,7 +97,7 @@ Rules, the same as in the app: a title is required (max 200); a task or event ne
 
 ## Undo
 
-- One batch: Settings → Restore… → the `gowtham_tracker_kept_claude_…` copy from just before it (the newest 5 of these are kept).
+- One batch: Settings → Restore… → the `gowtham_tracker_kept_claude_…` copy from just before it (the newest 5 of these are kept). Changes that were already handled stay handled, so they are not applied again after the restore.
 - Turn the feature off: delete `claude_changes.json` from the OneDrive folder. With no file the app does nothing.
 - One pay change: undo it in the app (Mark pending, Undo skip, or edit the payment).
 - Remove the feature: revert the 8.2.0 commit (pay changes) or the 8.1.0 commit (the whole inbox).
