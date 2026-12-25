@@ -137,8 +137,8 @@
         const base = { status: 'Pending', missed: [], next: '', paidCount: 0, skippedCount: 0, total: 0, invalid: false, paused: false, pausedDue: [] };
         if (!validISO(c.startDate) || (c.endDate && (!validISO(c.endDate) || c.endDate < c.startDate))) return { ...base, invalid: true, status: isArchived(c) ? 'Archived' : 'Pending' };
         const finite = validISO(c.endDate);
-        // ongoing: look far enough ahead to reach the next due date even for "every 5 years"
-        const horizon = finite ? c.endDate : addDays(today, Math.max(400, everyOf(c) * (c.frequency === 'Yearly' ? 366 : 31) + 40));
+        // ongoing: look far enough ahead to reach the next due date, even for "every 5 years" or a start date far away
+        const horizon = finite ? c.endDate : addDays(today > c.startDate ? today : c.startDate, Math.max(400, everyOf(c) * (c.frequency === 'Yearly' ? 366 : 31) + 40));
         const occ = occurrencesOf(c, c.startDate, horizon);
         const isPaid = d => paid.has(occKey(c.id, d));
         const isSkipped = d => !isPaid(d) && skips.has(occKey(c.id, d));
@@ -628,6 +628,12 @@
         let o = {}; try { o = JSON.parse(readSettings(db).claudeInbox || '{}'); } catch (e) { o = {}; }
         return { ids: Array.isArray(o.ids) ? o.ids.filter(x => typeof x === 'string') : [], log: Array.isArray(o.log) ? o.log.filter(isPlainObj) : [] };
     }
+    // Adds the handled changes of another copy to this database (used when an older copy is restored).
+    function mergeInboxLog(db, from) {
+        const own = readInboxLog(db), has = new Set(own.ids), ids = [...from.ids.filter(id => !has.has(id)), ...own.ids], logged = new Set(own.log.map(r => r.id));
+        if (ids.length === own.ids.length) return;
+        writeSetting(db, 'claudeInbox', JSON.stringify({ ids: ids.slice(-INBOX.maxIds), log: [...own.log, ...from.log.filter(r => !logged.has(r.id))].slice(-INBOX.maxLog) }));
+    }
     const evRow = r => { const o = {}; for (const k in r) o[k] = r[k] === null ? '' : r[k]; o.repeatUnit = ENUMS.repeatUnit.includes(o.repeatUnit) ? o.repeatUnit : 'None'; o.repeatEvery = toInt(o.repeatEvery) || 1; o.endDate = validISO(o.endDate) ? o.endDate : ''; o.doneDate = validISO(o.doneDate) ? o.doneDate : ''; o.priority = priorityOf(o); return o; };
     // Same duplicate test as the CSV import: kind, title, date, repeat and (for notes) the text.
     const eventKey = r => [r.kind, String(r.title).trim().toLowerCase(), r.eventDate || '', r.repeatUnit, r.repeatEvery, r.endDate || '', r.kind === 'Note' ? String(r.notes || '').trim() : ''].join('|');
@@ -876,7 +882,7 @@
         toInt, toMoney, addTo, pad2, isLeap, daysInMonth, iso, isISO, isMonthKey, ymd, validISO, todayISO, monthKey, monthStart, monthEnd, clampDay, addMonths, addDays, daysBetween, fmtDate,
         occurrencesOf, everyOf, frequencyLabel, needsDueMonth, PRIORITIES, priorityOf, eventDates, eventDone, eventClosed, eventOccurrence, repeatLabel, seriesEnd, parseCSV, parseDate, eventsFromCSV, EVENT_CSV_COLUMNS, occKey, buildPaidIndex, buildSkipIndex, pauseActive, isArchived, statusOf, payTarget, makeWindow, previousWindow, shiftSelection, sanitizeSelection, analyze, trend, breakdownMode, moneyBreakdown, nextEventDate, eventState,
         buildLogQuery, queryAll, rowsOf, listTables, getVersion, createSchema, INS, UPSERT, dbValues, inTx, ensureSchema, readSettings, writeSetting,
-        validateCommitment, validateLog, validateEvent, INBOX, parseInbox, readInboxLog, applyInbox
+        validateCommitment, validateLog, validateEvent, INBOX, parseInbox, readInboxLog, mergeInboxLog, applyInbox
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = root.Core;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -5,7 +5,7 @@ A private tracker for recurring payments, everyday expenses, events and tasks. I
 - **Use it:** <https://tracker.gowthams.com>
 - **Try it with sample data:** <https://tracker.gowthams.com/?demo=1>
 
-Current version: 8.3.0
+Current version: 8.4.0
 
 ## What it does
 
@@ -146,7 +146,11 @@ Backup is optional. It sends the saved database from your device straight to **y
 | Loads the newer copy when the app opens | Yes | No, use Restore |
 | Sign-in lasts | About a day | About an hour |
 
-What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day for the last 14 days, and up to five "kept" copies of each kind (made when one side replaced the other, or before changes from Claude). OneDrive also gets `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data (all tables except the lines of My spending, which would make it very big), written after each successful backup. The app never reads it back; restore and sync use the .db files only. (The file names in the drive are unchanged from earlier versions so existing backups keep working.)
+What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day for the last 14 days, and up to five "kept" copies of each kind (made when one side replaced the other, before a restore, or before changes from Claude). OneDrive also gets `gowtham_tracker_latest.json`, a read-only JSON copy of the same saved data (all tables except the lines of My spending, which would make it very big), written after each successful backup. The app never reads it back; restore and sync use the .db files only. (The file names in the drive are unchanged from earlier versions so existing backups keep working.)
+
+**Use the same account on every device.** Every Microsoft or Google account has its own app folder, so a phone and a laptop that use two accounts make two separate sets of backups and never see each other's changes. Settings → Private cloud backup shows the account and the folder of this device. The app suggests the same account when you sign in again, asks before it moves to another one, and asks before it starts new backups in an account that has none. **Switch account** moves a device: if both sides have data you choose which copy to keep, and the other one is saved as a "kept" copy.
+
+**Do not move or delete the app folder in OneDrive.** OneDrive follows the folder when it is moved, but a *copy* of it is only a copy: the app keeps using the original.
 
 **How sync decides (OneDrive).** When the app opens or comes back to the front it compares this device with the drive:
 
@@ -158,7 +162,7 @@ What is kept in the drive: `gowtham_tracker_latest.db`, one dated copy per day f
 
 **Yearly spending files (OneDrive).** In the same way the app loads a yearly file named in `claude_spending.json`, once, after a safety copy. See [SPENDING.md](SPENDING.md).
 
-A device never replaces a drive copy it has not seen. The header shows the state: *Backed up 9:41 · auto*, *Backup pending*, *Choose a copy*, *Sign in to sync* or *Backup failed*.
+A device never replaces a drive copy it has not seen. The header shows the state: *Backed up 9:41 · auto*, *Backup pending*, *Choose a copy*, *Sign in to sync*, *Offline* or *Backup failed*. Changes made while offline are uploaded when the connection is back.
 
 Limits to know about: backups run only while the app is open and signed in; if it has been closed longer than the sign-in lasts, open it and tap **Reconnect** once. Backups are not encrypted by the app, so protect your Microsoft or Google account with two-step sign-in. Two devices cannot be merged row by row; one copy wins.
 
@@ -248,10 +252,11 @@ npm run build
 
 When releasing, change the version in three places so browsers and installed apps pick up the new files: `appVersion` in `assets/js/app.js`, `VERSION` in `sw.js`, and the `?v=` tags in `index.html`.
 
-`assets/js/core.js` has no screen code and can be loaded in Node together with the bundled sql.js to test date rules or upgrade a database file outside the browser. `node tests/claude-inbox.test.js` checks the Claude changes inbox, `node tests/spending.test.js` checks My spending.
+`assets/js/core.js` has no screen code and can be loaded in Node together with the bundled sql.js to test date rules or upgrade a database file outside the browser. `node tests/claude-inbox.test.js` checks the Claude changes inbox, `node tests/spending.test.js` checks My spending, `node tests/backup.test.js` checks the cloud backup against a made-up OneDrive with two accounts.
 
 ## Recent changes
 
+- **8.4.0** Restore shows the same backups on every device: the app now shows which account a device uses, suggests it at the next sign-in, and asks before it uses another one. New **Switch account** button, plain names in the Restore list, and long lists are read to the end. Safer sync: a save made while a newer copy downloads is kept, a full browser storage is never taken for "in step", two open tabs no longer overwrite each other, the data replaced by a restore is kept as a copy, and restoring an older copy no longer applies Claude's old changes again. Fewer requests to OneDrive and less work on the dashboard. Database format unchanged.
 - **8.3.0** My spending: a new tab for one full year of bank and card statements, with a year list, search and filters, balances that go on from December, a plan for the next year, and a ready AI prompt for the next yearly file. Own tables; nothing else in the database changes.
 - **8.2.0** Changes from Claude can now also add a payment, change its amount, due date or notes, mark a due date paid (same Expense Log row as "Mark paid") or not required. Pay changes need `"format": 2`, which older apps refuse without using up the changes. Still nothing is deleted. See CLAUDE_CHANGES.md.
 - **8.1.0** Changes from Claude: the app applies `claude_changes.json` from the OneDrive app folder with its own rules (add, change, tick or re-open events, tasks and notes; never delete), after a safety copy, once per change, and shows what changed. The app also checks OneDrive every 30 minutes while it stays open. "Kept" copies are now limited to five of each kind. See CLAUDE_CHANGES.md.
